@@ -24,6 +24,7 @@ I help maintain CALM, so please check the working. If you find a mistake, raise 
 | `routing` | 18 | Choosing the repair model from the checks |
 | `audit-trial` | 19 | Eight independent audits |
 | `live`, `length` | 20 | A recorded assignment, and a later check on its patch |
+| `discovery` | 21 | Twelve audits without the questions |
 | `intent-lab` | None | The change-intent prototype |
 | `earlier/lab` | Before test 1 | The runs that shaped the questions |
 
@@ -40,6 +41,7 @@ done
 node audit-trial/admin/verify.mjs
 node audit-trial/admin/score.mjs --reveal
 node live/verify.mjs
+(cd discovery && sha256sum -c SHA256SUMS --quiet && node prepare.mjs && node check.mjs && node report.mjs) > /dev/null && echo "discovery ok"
 ```
 
 Rerunning the agents will give you different answers.

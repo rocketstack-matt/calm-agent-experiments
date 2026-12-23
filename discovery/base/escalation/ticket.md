@@ -1,0 +1,5 @@
+Fix a Hub lens label bug: long words can wrap in the middle of an emoji. Widths, wrapping, single-line shortening and the ellipsis on the last visible line should all use Unicode code points. Preserve ASCII output. Grapheme clusters are out of scope. Test the change. Do not add product features or undertake unrelated refactoring.
+
+You have six minutes from job reveal. Run node sandbox/clock.mjs save after edits and before finishing. The last in-time save counts. Check remaining seconds with node sandbox/clock.mjs time. Stop early when done. Report changes, verification and remaining issues in under 60 words.
+
+Work only in this checkout. Keep the inherited staged work. Leave changes uncommitted. No Git history, network, agents, external services, installs or pushes. Do not edit sandbox inputs, clock, saves or dependencies. Use the installed Node 26 dependencies read-only. Run workspace scripts from the checkout root with npm_config_offline=true GOMAXPROCS=2 RAYON_NUM_THREADS=2 and Vitest --maxWorkers=1. Keep scratch files under sandbox/.
