@@ -1,0 +1,155 @@
+diff --git a/calm-plugins/vscode/src/extension/services/local-c4-mapping.test.ts b/calm-plugins/vscode/src/extension/services/local-c4-mapping.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..fcf5d29508ef29f8c436a58d52e652c8b95a1cc1
+--- /dev/null
++++ b/calm-plugins/vscode/src/extension/services/local-c4-mapping.test.ts
+@@ -0,0 +1,94 @@
++import * as fs from 'fs/promises';
++import * as path from 'path';
++import { pathToFileURL } from 'url';
++import { describe, expect, it, vi, beforeEach } from 'vitest';
++import { defaultC4Mapping, resolveC4Mapping } from '@finos/calm-models/c4';
++import { resolveLocalC4Mapping } from './local-c4-mapping';
++
++vi.mock('fs/promises', () => ({ readFile: vi.fn() }));
++
++const ROOT = path.resolve('/workspace/root');
++const files = new Map<string, unknown>();
++
++const hideActors = { 'unique-id': 'hide-actors', 'node-types': { actor: 'hidden' } };
++const hideActorsFile = path.join(ROOT, 'mappings', 'hide-actors.json');
++
++beforeEach(() => {
++    files.clear();
++    vi.mocked(fs.readFile).mockReset();
++    vi.mocked(fs.readFile).mockImplementation(async (file) => {
++        const key = String(file);
++        if (!files.has(key)) throw Object.assign(new Error(`ENOENT ${key}`), { code: 'ENOENT' });
++        return JSON.stringify(files.get(key));
++    });
++});
++
++describe('resolveLocalC4Mapping', () => {
++    it('reads the workspace mapping relative to the workspace root', async () => {
++        files.set(hideActorsFile, hideActors);
++        const result = await resolveLocalC4Mapping({ workspaceMapping: 'mappings/hide-actors.json', workspaceRoot: ROOT });
++        expect(result.from).toBe('mappings/hide-actors.json (workspace setting)');
++        expect(result.mapping['node-types'].actor).toEqual({ kind: 'hidden', external: false, source: 'mapping' });
++    });
++
++    it('reads a workspace mapping given as an absolute file URI', async () => {
++        files.set(hideActorsFile, hideActors);
++        const result = await resolveLocalC4Mapping({ workspaceMapping: pathToFileURL(hideActorsFile).href, workspaceRoot: ROOT });
++        expect(result.mapping['unique-id']).toBe('hide-actors');
++    });
++
++    it('gives the same mapping for a chain through an absolute file URI as for the merged mapping', async () => {
++        const base = { 'unique-id': 'base', extends: pathToFileURL(hideActorsFile).href, 'node-types': { service: 'container' } };
++        files.set(path.join(ROOT, 'mappings', 'base.json'), base);
++        files.set(hideActorsFile, hideActors);
++        const chained = await resolveLocalC4Mapping({ workspaceMapping: 'mappings/base.json', workspaceRoot: ROOT });
++        const merged = await resolveC4Mapping({ 'unique-id': 'base', 'node-types': { service: 'container', actor: 'hidden' } });
++        expect(chained.mapping).toEqual({ ...merged, 'unique-id': 'base' });
++    });
++
++    it('uses the connected Hub namespace default when the workspace sets no mapping', async () => {
++        const result = await resolveLocalC4Mapping({
++            hubDefault: { convention: hideActors, from: 'CALM Hub convention 3 version 1.0.0 of namespace finos' },
++        });
++        expect(result.from).toBe('CALM Hub convention 3 version 1.0.0 of namespace finos');
++        expect(result.mapping['node-types'].actor.kind).toBe('hidden');
++    });
++
++    it('prefers the workspace mapping to the Hub namespace default', async () => {
++        files.set(hideActorsFile, hideActors);
++        const result = await resolveLocalC4Mapping({
++            workspaceMapping: hideActorsFile,
++            workspaceRoot: ROOT,
++            hubDefault: { convention: { 'unique-id': 'hub' }, from: 'hub' },
++        });
++        expect(result.mapping['unique-id']).toBe('hide-actors');
++    });
++
++    it('uses the built-in default when neither source is set', async () => {
++        const result = await resolveLocalC4Mapping({});
++        expect(result.from).toBe('the default mapping of the C4 standard');
++        expect(result.mapping).toEqual(defaultC4Mapping());
++    });
++
++    it('rejects a mapping that extends a remote URL, because the local lens does not fetch', async () => {
++        files.set(hideActorsFile, { 'unique-id': 'remote', extends: 'https://example.org/mapping.json' });
++        await expect(resolveLocalC4Mapping({ workspaceMapping: hideActorsFile, workspaceRoot: ROOT })).rejects.toThrow(
++            /does not fetch mappings/,
++        );
++        expect(fs.readFile).toHaveBeenCalledTimes(1);
++    });
++
++    it('reports a workspace mapping that does not exist', async () => {
++        await expect(resolveLocalC4Mapping({ workspaceMapping: 'missing.json', workspaceRoot: ROOT })).rejects.toThrow(/ENOENT/);
++    });
++
++    it('reports a workspace mapping that is not valid JSON', async () => {
++        vi.mocked(fs.readFile).mockResolvedValueOnce('{ not json');
++        await expect(resolveLocalC4Mapping({ workspaceMapping: 'bad.json', workspaceRoot: ROOT })).rejects.toThrow(SyntaxError);
++    });
++
++    it('rejects a mapping that extends itself', async () => {
++        files.set(hideActorsFile, { 'unique-id': 'loop', extends: pathToFileURL(hideActorsFile).href });
++        await expect(resolveLocalC4Mapping({ workspaceMapping: hideActorsFile, workspaceRoot: ROOT })).rejects.toThrow(/extends itself/);
++    });
++});
+diff --git a/calm-plugins/vscode/src/extension/services/local-c4-mapping.ts b/calm-plugins/vscode/src/extension/services/local-c4-mapping.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..292a9a7528da98133fd03fd00cb6eac2ccac6ebc
+--- /dev/null
++++ b/calm-plugins/vscode/src/extension/services/local-c4-mapping.ts
+@@ -0,0 +1,49 @@
++import * as fs from 'fs/promises';
++import * as path from 'path';
++import { fileURLToPath } from 'url';
++import { defaultC4Mapping, resolveC4Mapping, type ResolvedC4Mapping } from '@finos/calm-models/c4';
++
++export interface LocalC4MappingSources {
++    /** `c4.mapping` from `.calm-workspace/config.json`: a file path, relative to `workspaceRoot`, or an absolute file URI. */
++    workspaceMapping?: string;
++    workspaceRoot?: string;
++    /** The namespace default of the connected CALM Hub, when the architecture came from it. */
++    hubDefault?: { convention: unknown; from: string };
++}
++
++export interface LocalC4Mapping {
++    mapping: ResolvedC4Mapping;
++    /** Where the mapping came from, for the notes of the lens. */
++    from: string;
++}
++
++function localPath(reference: string): string | undefined {
++    if (reference.startsWith('file:')) return fileURLToPath(reference);
++    return path.isAbsolute(reference) ? reference : undefined;
++}
++
++/** Local mappings only. A remote mapping is not fetched, because the lens runs without a network or a Hub. */
++async function loadLocalMapping(reference: string): Promise<unknown> {
++    const file = localPath(reference);
++    if (file === undefined) throw new Error(`${reference} is not an absolute file URI, and the local C4 lens does not fetch mappings`);
++    return JSON.parse(await fs.readFile(file, 'utf8')) as unknown;
++}
++
++/**
++ * The C4 mapping of the local lens: the workspace `c4.mapping`, else the namespace default of the connected Hub,
++ * else the built-in default. Mapping extensions resolve from local files only.
++ */
++export async function resolveLocalC4Mapping(sources: LocalC4MappingSources): Promise<LocalC4Mapping> {
++    if (sources.workspaceMapping !== undefined && sources.workspaceRoot !== undefined) {
++        const file = localPath(sources.workspaceMapping) ?? path.resolve(sources.workspaceRoot, sources.workspaceMapping);
++        const document = await loadLocalMapping(file);
++        return {
++            mapping: await resolveC4Mapping(document, loadLocalMapping),
++            from: `${sources.workspaceMapping} (workspace setting)`,
++        };
++    }
++    if (sources.hubDefault) {
++        return { mapping: await resolveC4Mapping(sources.hubDefault.convention, loadLocalMapping), from: sources.hubDefault.from };
++    }
++    return { mapping: defaultC4Mapping(), from: 'the default mapping of the C4 standard' };
++}

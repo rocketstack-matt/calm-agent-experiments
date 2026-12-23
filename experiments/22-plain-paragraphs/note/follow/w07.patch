@@ -1,0 +1,91 @@
+diff --git a/calm-diagram/src/lens/geometry.test.ts b/calm-diagram/src/lens/geometry.test.ts
+index 54baba158f707196f0cfc3cbd90648723ca15543..269ba55ad6645d87596cc6bb278670946d1321ca 100644
+--- a/calm-diagram/src/lens/geometry.test.ts
++++ b/calm-diagram/src/lens/geometry.test.ts
+@@ -1,6 +1,6 @@
+ import { describe, expect, it } from 'vitest';
+ import type { Shape } from './types.js';
+-import { fitShape, mapPath, placePart, placeSlot, wrap } from './geometry.js';
++import { clamp, fitLine, fitShape, mapPath, placePart, placeSlot, textWidth, wrap } from './geometry.js';
+ 
+ const box = (fields: Partial<Shape> = {}): Shape => ({
+     viewBox: [0, 0, 100, 50],
+@@ -70,3 +70,18 @@ describe('text', () => {
+         expect(text?.lines[0].text.endsWith('…')).toBe(true);
+     });
+ });
++
++describe('text of code points outside the basic plane', () => {
++    // Three characters fit on a line of 20 pixels at size 10.
++    it('counts each code point once', () => {
++        expect(textWidth('😀a', 10)).toBe(textWidth('ba', 10));
++        expect(wrap('😀 😀', 20, 10)).toEqual(['😀 😀']);
++        expect(fitLine('😀😀😀', 20, 10)).toBe('😀😀😀');
++    });
++
++    it('does not split a code point when it breaks or cuts text', () => {
++        expect(wrap('ab😀cd😀', 20, 10)).toEqual(['ab😀', 'cd😀']);
++        expect(fitLine('a😀bc', 20, 10)).toBe('a😀…');
++        expect(clamp(['a😀b', 'c'], 1, 20, 10)).toEqual(['a😀…']);
++    });
++});
+diff --git a/calm-diagram/src/lens/geometry.ts b/calm-diagram/src/lens/geometry.ts
+index 157ee96d9c6054b06207dacf716fd5ccb2876c5f..4296d6cac6334e55da7588b4b010e0add196a7f3 100644
+--- a/calm-diagram/src/lens/geometry.ts
++++ b/calm-diagram/src/lens/geometry.ts
+@@ -8,7 +8,7 @@ export const LINE_HEIGHT = 1.3;
+  * font, so the estimate is close; the slot clips what is over.
+  */
+ export function textWidth(text: string, size: number, bold = false): number {
+-    return text.length * size * (bold ? 0.6 : 0.55);
++    return [...text].length * size * (bold ? 0.6 : 0.55);
+ }
+ 
+ /** Wraps text into lines that fit the width. A word longer than the width breaks. */
+@@ -18,19 +18,16 @@ export function wrap(text: string, width: number, size: number, bold = false): s
+     for (const paragraph of text.split('\n')) {
+         let line = '';
+         for (const word of paragraph.split(/\s+/).filter(Boolean)) {
+-            for (let rest = word; rest; ) {
+-                const candidate = line ? `${line} ${rest}` : rest;
+-                if (candidate.length <= perLine) {
+-                    line = candidate;
+-                    rest = '';
+-                } else if (line) {
+-                    lines.push(line);
+-                    line = '';
+-                } else {
+-                    lines.push(rest.slice(0, perLine));
+-                    rest = rest.slice(perLine);
+-                }
++            // Code points, so that a break does not split a surrogate pair.
++            const points = [...word];
++            if (line && [...line].length + 1 + points.length <= perLine) {
++                line = `${line} ${word}`;
++                continue;
+             }
++            if (line) lines.push(line);
++            let at = 0;
++            for (; points.length - at > perLine; at += perLine) lines.push(points.slice(at, at + perLine).join(''));
++            line = points.slice(at).join('');
+         }
+         lines.push(line);
+     }
+@@ -43,14 +40,15 @@ export function clamp(lines: string[], max: number, width: number, size: number,
+     const kept = lines.slice(0, Math.max(1, max));
+     const last = kept[kept.length - 1];
+     const perLine = Math.max(1, Math.floor(width / textWidth('x', size, bold)));
+-    kept[kept.length - 1] = `${last.slice(0, Math.max(0, Math.min(last.length, perLine - 1)))}…`;
++    kept[kept.length - 1] = `${[...last].slice(0, perLine - 1).join('')}…`;
+     return kept;
+ }
+ 
+ /** One line, cut with an ellipsis when it is too wide. */
+ export function fitLine(text: string, width: number, size: number, bold = false): string {
+     const perLine = Math.max(1, Math.floor(width / textWidth('x', size, bold)));
+-    return text.length <= perLine ? text : `${text.slice(0, Math.max(0, perLine - 1))}…`;
++    const points = [...text];
++    return points.length <= perLine ? text : `${points.slice(0, perLine - 1).join('')}…`;
+ }
+ 
+ const slotFont = (slot: Slot) => FONT_SIZE[slot.size ?? 'normal'];

@@ -1,8 +1,8 @@
 # CALM agent experiments
 
-Do coding agents need [CALM](https://calm.finos.org/), an open format for describing software architecture? In December 2026 I ran 21 experiments to find out. This is the evidence behind a paper I'm writing for [Accidental Architect](https://www.accidental-architect.com).
+Do coding agents need [CALM](https://calm.finos.org/), an open format for describing software architecture? In December 2026 I ran 22 experiments to find out. This is the evidence behind a paper I'm writing for [Accidental Architect](https://www.accidental-architect.com).
 
-**The short answer:** telling agents the design made the difference, as long as the model was up to the job. CALM and the Markdown we built to compare it with mostly tied. But by then that Markdown had component IDs, a table of connections, numbered rules and its own checker, so it had become an architecture model of sorts.
+**The short answer:** telling agents the design made the difference, as long as the model was up to the job. CALM and the Markdown we built to compare it with mostly tied. In most of the tests that Markdown had component IDs, a table of connections, numbered rules and its own checker, so it had become an architecture model of sorts. When we ran the largest job again with the design in ordinary paragraphs, they did about as well. We haven't tested how any of these hold up over a long run of changes.
 
 I chose the questions and the direction. Agents built the test harness, wrote the checks, ran the trials and scored nearly all of the results. When I say "we", I mean that arrangement.
 
@@ -34,6 +34,7 @@ Pick a question. Each experiment has its own folder, with a README that says wha
 | [13](experiments/13-canvas-migration/README.md) | Can agents move a feature across two products? | Met the design: indexed prose 8/12, CALM 8/12, brief only 0/6 |
 | [14](experiments/14-automated-checks/README.md) | Do automated checks help? | Not in this round: 7/12 without them, 4/12 with them |
 | [15](experiments/15-stronger-checks/README.md) | Do stronger checks help? | A little, perhaps: 6/12 without them, 8/12 with them |
+| [22](experiments/22-plain-paragraphs/README.md) | Does the large migration need an index? | Met the design: plain paragraphs 7/12, indexed prose 4/6, CALM 4/6 |
 | | **Fixing what the checks catch** | |
 | [16](experiments/16-blocking-a-bad-handover/README.md) | Does blocking a bad handover help? | It stopped known failures, but 9/12 were delivered either way |
 | [17](experiments/17-retry-or-change-model/README.md) | After a failure, retry or change model? | A retry fixed compiler errors, not unfinished moves |
@@ -51,13 +52,14 @@ If you only read three, I'd start with [13](experiments/13-canvas-migration/READ
 | --- | --- |
 | Brief only | The task and the repository, with its normal contributor guides and no design |
 | Indexed prose | An architecture model written in Markdown, with component IDs, a list of connections and numbered rules |
+| Plain paragraphs | The same decisions as ordinary Markdown text, with no IDs, index or numbered rules. Test 22 only |
 | CALM | The same components, connections and rules as CALM JSON |
-| Guided | Had the design, in either format |
+| Guided | Had the design, in any format |
 | Haiku, Sonnet, Sol | Claude Haiku 5.5, Claude Sonnet 5.6 and GPT-6.2 Sol. The reviewers in test 19 were GPT-6.1 Sol |
 | Hub, Canvas | CALM Hub, which stores and draws architectures, and the visual editor in CALM's VS Code extension |
 | Decorator | A CALM file that attaches extra information to an architecture without changing it |
 
-The samples are small, most conditions ran once and everything used one codebase. Nothing here ranks the models, and nothing here shows that the two formats are equivalent.
+The samples are small, most conditions ran once and everything used one codebase. Nothing here ranks the models, and nothing here shows that the formats are equivalent.
 
 ## How the repository is laid out
 
@@ -77,7 +79,7 @@ You need Linux and Node 26.
 ./verify.sh
 ```
 
-It rescores tests 1, 4, 5, 6 and 13 to 21 from the saved evidence. It doesn't call a model or run any of the agents' patches. The rest need a checkout of the [FINOS monorepo](https://github.com/finos/architecture-as-code), and their notes say how. Rerunning the agents will give you different answers.
+It rescores tests 1, 4, 5, 6 and 13 to 22 from the saved evidence. It doesn't call a model or run any of the agents' patches. The rest need a checkout of the [FINOS monorepo](https://github.com/finos/architecture-as-code), and their notes say how. Rerunning the agents will give you different answers.
 
 Agents wrote the patches, and none of them has been merged or reviewed for release. Treat them as untrusted code, and use a disposable machine without credentials if you want to build one. The checksums show that a file hasn't changed. They don't show who made it or when.
 

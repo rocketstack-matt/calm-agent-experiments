@@ -1,0 +1,93 @@
+diff --git a/.github/workflows/docker-publish-calm-hub.yml b/.github/workflows/docker-publish-calm-hub.yml
+index 0e2f86d217786d7bdb62afff4564e390dde098e3..cdb27b15fe5f3dc97aa88134a325dec2fe2ce532 100644
+--- a/.github/workflows/docker-publish-calm-hub.yml
++++ b/.github/workflows/docker-publish-calm-hub.yml
+@@ -16,6 +16,7 @@ on:
+             - 'calm-models/**'
+             - 'calm-diagram/src/layout/**'
+             - 'calm-diagram/src/packs/**'
++            - 'calm-diagram/src/lens/**'
+             - 'calm-diagram/package.json'
+             - 'calm-diagram/tsup.config.ts'
+             - 'scripts/copy-calm-schemas.mjs'
+diff --git a/calm-hub/src/main/resources/META-INF/calm-extensions/notations/core.json b/calm-diagram/src/lens/core.json
+similarity index 100%
+rename from calm-hub/src/main/resources/META-INF/calm-extensions/notations/core.json
+rename to calm-diagram/src/lens/core.json
+diff --git a/calm-hub-ui/src/extensions/lens/DiagramLensView.test.tsx b/calm-hub-ui/src/extensions/lens/DiagramLensView.test.tsx
+index 2fe252f5c383097185f76e714f3eb3d41b085648..65cac9e3db3e47385c404f1ef2a4d9b972460cc7 100644
+--- a/calm-hub-ui/src/extensions/lens/DiagramLensView.test.tsx
++++ b/calm-hub-ui/src/extensions/lens/DiagramLensView.test.tsx
+@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+ import type { ExtensionSummary } from '../../model/extensions.js';
+ import type { DiagramLensContribution, Notation } from '../../model/lens.js';
+ import { ExtensionCallError, ExtensionService } from '../../service/extension-service.js';
+-import core from '../../../../calm-hub/src/main/resources/META-INF/calm-extensions/notations/core.json' with { type: 'json' };
++import core from '../../../../calm-diagram/src/lens/core.json' with { type: 'json' };
+ import { isExactVersion, MAX_RETURN_POINTS, readReturnPoints } from '../../navigation/returnPoints.js';
+ import { ReturnPointProvider } from '../../navigation/ReturnPointProvider.js';
+ import { DiagramLensView, type DiagramLensViewProps } from './DiagramLensView.js';
+diff --git a/calm-hub-ui/src/extensions/lens/layout.test.ts b/calm-hub-ui/src/extensions/lens/layout.test.ts
+index 532eacb2823e34fc5a06cc0199dcc223bf43eb90..0c324215b9f0e3a2224a8c0e97a809b00c31f2a2 100644
+--- a/calm-hub-ui/src/extensions/lens/layout.test.ts
++++ b/calm-hub-ui/src/extensions/lens/layout.test.ts
+@@ -1,6 +1,6 @@
+ import { describe, expect, it } from 'vitest';
+ import type { LensReply, Notation } from '../../model/lens.js';
+-import core from '../../../../calm-hub/src/main/resources/META-INF/calm-extensions/notations/core.json' with { type: 'json' };
++import core from '../../../../calm-diagram/src/lens/core.json' with { type: 'json' };
+ import { sharedElk } from '../../utils/elk.js';
+ import { GROUP_PADDING, layoutLens, type Layout } from './layout.js';
+ 
+diff --git a/calm-hub-ui/src/extensions/lens/styles.test.ts b/calm-hub-ui/src/extensions/lens/styles.test.ts
+index 8d8306615fb3b25c7e699698699a873276147914..c0004f53e41c27b8baee11d461d38b7eb19a05e0 100644
+--- a/calm-hub-ui/src/extensions/lens/styles.test.ts
++++ b/calm-hub-ui/src/extensions/lens/styles.test.ts
+@@ -1,6 +1,6 @@
+ import { describe, expect, it } from 'vitest';
+ import type { Notation } from '../../model/lens.js';
+-import core from '../../../../calm-hub/src/main/resources/META-INF/calm-extensions/notations/core.json' with { type: 'json' };
++import core from '../../../../calm-diagram/src/lens/core.json' with { type: 'json' };
+ import { elementStyle, readable, relationshipStyle, type ResolvedNotation } from './styles.js';
+ 
+ const notation = (own: Notation): ResolvedNotation => ({ own, core: core as Notation });
+diff --git a/calm-hub/pom.xml b/calm-hub/pom.xml
+index f6a99e2e9791a633f822ee847a7d7915104b8465..e3c81b50a2170fe4aeadc5cef0ecdd24192b3654 100644
+--- a/calm-hub/pom.xml
++++ b/calm-hub/pom.xml
+@@ -225,6 +225,14 @@
+                 <directory>${project.basedir}/target/calm-schemas/release</directory>
+                 <targetPath>META-INF/calm-schemas</targetPath>
+             </resource>
++            <!-- The core notation is owned by calm-diagram, which the Hub UI and the VS Code extension share. -->
++            <resource>
++                <directory>${project.basedir}/../calm-diagram/src/lens</directory>
++                <targetPath>META-INF/calm-extensions/notations</targetPath>
++                <includes>
++                    <include>core.json</include>
++                </includes>
++            </resource>
+             <!-- The calm-schema decorator Standards. DecoratorSchemaValidator reads them through
+                  META-INF/decorator-standards/files.txt, which is hand-authored. -->
+             <resource>
+@@ -284,6 +292,20 @@
+                 <artifactId>maven-antrun-plugin</artifactId>
+                 <version>3.1.0</version>
+                 <executions>
++                    <execution>
++                        <id>require-core-notation</id>
++                        <phase>initialize</phase>
++                        <goals>
++                            <goal>run</goal>
++                        </goals>
++                        <configuration>
++                            <target>
++                                <available file="${project.basedir}/../calm-diagram/src/lens/core.json" property="core.notation.present"/>
++                                <fail unless="core.notation.present"
++                                      message="Missing calm-diagram/src/lens/core.json. Check out the calm-diagram sibling of calm-hub."/>
++                            </target>
++                        </configuration>
++                    </execution>
+                     <execution>
+                         <id>read-node-versions</id>
+                         <phase>initialize</phase>

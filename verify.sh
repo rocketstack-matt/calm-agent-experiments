@@ -20,4 +20,5 @@ check 'Test 18' experiments/18-choosing-the-repair-model/routing "$sums && node 
 check 'Test 19' experiments/19-audit-with-questions/audit-trial 'node admin/verify.mjs && node admin/score.mjs --reveal | cmp - scores.json'
 check 'Test 20' experiments/20-recording-from-outside/live 'node verify.mjs'
 check 'Test 21' experiments/21-audit-without-questions/discovery "$sums && node prepare.mjs && node check.mjs && node report.mjs"
+check 'Test 22' experiments/22-plain-paragraphs/note "$sums && node prepare.mjs && node score.mjs --verify && node compare.mjs"
 exit $failed

@@ -1,0 +1,84 @@
+diff --git a/calm-hub-extensions/c4/src/fit.spec.ts b/calm-hub-extensions/c4/src/fit.spec.ts
+index 875fe93c09abebfc38c4c928845907993a89cdd9..4877a55745757d16375f56517e58717b9661e60c 100644
+--- a/calm-hub-extensions/c4/src/fit.spec.ts
++++ b/calm-hub-extensions/c4/src/fit.spec.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, it } from 'vitest';
+-import { fitLensReply } from './fit.js';
++import { clip, fitLensReply } from './fit.js';
+ 
+ const reply = (nodes: { id: string; label: string }[], edges: { id: string; source: string; target: string }[] = [], controls: { value?: string; items: { value: string; label: string }[] }[] = []) =>
+     fitLensReply({ title: 't', graph: { groups: [], nodes, edges }, controls });
+@@ -28,4 +28,10 @@ describe('fitLensReply', () => {
+         expect(fitted.controls[0].items).toHaveLength(200);
+         expect(fitted.controls[0].items.some((item) => item.value === 's200')).toBe(true);
+     });
++
++    it('cuts a label by code points, so an emoji is kept whole or cut whole', () => {
++        expect(clip('😀'.repeat(150), 200)).toBe('😀'.repeat(150));
++        expect(clip(`${'a'.repeat(198)}😀😀x`, 200)).toBe(`${'a'.repeat(198)}😀…`);
++        expect(clip(`${'a'.repeat(199)}😀x`, 200)).toBe(`${'a'.repeat(199)}…`);
++    });
+ });
+diff --git a/calm-hub-extensions/c4/src/fit.ts b/calm-hub-extensions/c4/src/fit.ts
+index 90c170ed3cc8fa1f73fb891f3d194a005a8d4319..bb33d8b76f755c57b54743b926eb452c7cc60240 100644
+--- a/calm-hub-extensions/c4/src/fit.ts
++++ b/calm-hub-extensions/c4/src/fit.ts
+@@ -1,11 +1,11 @@
+ // The limits of lens.schema.json for hubApi 0. Hub refuses the whole reply when one field is over its limit.
+ const MAX = { id: 128, calm: 256, calmIds: 32, label: 200, text: 500, technology: 200, title: 200, param: 128, itemLabel: 100, items: 200 } as const;
+ 
+-/** Cuts text to `max` UTF-16 units, as Hub counts them, and marks the cut with an ellipsis. */
++/** Cuts text to `max` Unicode code points, as JSON Schema maxLength counts them, and marks the cut with an ellipsis. */
+ export function clip(value: string, max: number): string {
+-    if (value.length <= max) return value;
+-    const end = /[\uD800-\uDBFF]/.test(value[max - 2]) ? max - 2 : max - 1;
+-    return `${value.slice(0, end)}…`;
++    const chars = [...value];
++    if (chars.length <= max) return value;
++    return `${chars.slice(0, max - 1).join('')}…`;
+ }
+ 
+ function hash(value: string): string {
+diff --git a/calm-hub-extensions/ea-layers/src/fit.spec.ts b/calm-hub-extensions/ea-layers/src/fit.spec.ts
+index 875fe93c09abebfc38c4c928845907993a89cdd9..4877a55745757d16375f56517e58717b9661e60c 100644
+--- a/calm-hub-extensions/ea-layers/src/fit.spec.ts
++++ b/calm-hub-extensions/ea-layers/src/fit.spec.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, it } from 'vitest';
+-import { fitLensReply } from './fit.js';
++import { clip, fitLensReply } from './fit.js';
+ 
+ const reply = (nodes: { id: string; label: string }[], edges: { id: string; source: string; target: string }[] = [], controls: { value?: string; items: { value: string; label: string }[] }[] = []) =>
+     fitLensReply({ title: 't', graph: { groups: [], nodes, edges }, controls });
+@@ -28,4 +28,10 @@ describe('fitLensReply', () => {
+         expect(fitted.controls[0].items).toHaveLength(200);
+         expect(fitted.controls[0].items.some((item) => item.value === 's200')).toBe(true);
+     });
++
++    it('cuts a label by code points, so an emoji is kept whole or cut whole', () => {
++        expect(clip('😀'.repeat(150), 200)).toBe('😀'.repeat(150));
++        expect(clip(`${'a'.repeat(198)}😀😀x`, 200)).toBe(`${'a'.repeat(198)}😀…`);
++        expect(clip(`${'a'.repeat(199)}😀x`, 200)).toBe(`${'a'.repeat(199)}…`);
++    });
+ });
+diff --git a/calm-hub-extensions/ea-layers/src/fit.ts b/calm-hub-extensions/ea-layers/src/fit.ts
+index fad7b71bcc76a62d7244cb882f0721e2d19cda8b..f4fff57bc3d8b1459cbc7de48c83a994edade32b 100644
+--- a/calm-hub-extensions/ea-layers/src/fit.ts
++++ b/calm-hub-extensions/ea-layers/src/fit.ts
+@@ -1,11 +1,11 @@
+ // The limits of lens.schema.json for hubApi 0. Hub refuses the whole reply when one field is over its limit.
+ const MAX = { id: 128, calm: 256, label: 200, text: 500, technology: 200, title: 200, param: 128, itemLabel: 100, items: 200 } as const;
+ 
+-/** Cuts text to `max` UTF-16 units, as Hub counts them, and marks the cut with an ellipsis. */
++/** Cuts text to `max` Unicode code points, as JSON Schema maxLength counts them, and marks the cut with an ellipsis. */
+ export function clip(value: string, max: number): string {
+-    if (value.length <= max) return value;
+-    const end = /[\uD800-\uDBFF]/.test(value[max - 2]) ? max - 2 : max - 1;
+-    return `${value.slice(0, end)}…`;
++    const chars = [...value];
++    if (chars.length <= max) return value;
++    return `${chars.slice(0, max - 1).join('')}…`;
+ }
+ 
+ function hash(value: string): string {
