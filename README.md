@@ -1,57 +1,86 @@
 # CALM agent experiments
 
-The evidence behind a paper I'm writing for [Accidental Architect](https://www.accidental-architect.com) about whether coding agents need [CALM](https://calm.finos.org/), an open format for describing software architecture. It holds the protocols, the inputs the agents were given, the patches they wrote, the scores and the scripts that produced them.
+Do coding agents need [CALM](https://calm.finos.org/), an open format for describing software architecture? In December 2026 I ran 21 experiments to find out. This is the evidence behind a paper I'm writing for [Accidental Architect](https://www.accidental-architect.com).
 
-I chose the questions and the direction. Agents built the test harness, wrote the checks, ran the trials and scored nearly all of the results.
+**The short answer:** telling agents the design made the difference, as long as the model was up to the job. CALM and the Markdown we built to compare it with mostly tied. But by then that Markdown had component IDs, a table of connections, numbered rules and its own checker, so it had become an architecture model of sorts.
+
+I chose the questions and the direction. Agents built the test harness, wrote the checks, ran the trials and scored nearly all of the results. When I say "we", I mean that arrangement.
 
 I help maintain CALM, so please check the working. If you find a mistake, raise an issue.
 
-## What is where
+## Start here
 
-| Folder | Tests | What it covers |
+Pick a question. Each experiment has its own folder, with a README that says what we did, what happened, what it doesn't show and which files are worth opening.
+
+| Test | Question | Result |
 | --- | --- | --- |
-| `transfer` | 1 to 3 | Six releases of a design, handed between models |
-| `earlier/lab/field` | 4 | Eighteen two-agent handovers on CALM Hub |
-| `earlier/lab/d18` | 5 | Twelve patches that passed 105 checks |
-| `changed-files` | 5 and 6 | The reviews for test 5, and finding a rule from a change |
-| `context` | 7 | The `calm context --diff` prototype |
-| `transition` | 8 | A valid design at the wrong time |
-| `rollout` | 9 to 11 | Doing one step, stopping a release, and long handovers |
-| `peer` | 12 | The review skill |
-| `canvas`, `gates`, `links` | 13 to 15 | The large migration, three rounds |
-| `repair` | 16 | Advice against a mandatory check |
-| `escalation` | 17 | Retry, or change model |
-| `routing` | 18 | Choosing the repair model from the checks |
-| `audit-trial` | 19 | Eight independent audits |
-| `live`, `length` | 20 | A recorded assignment, and a later check on its patch |
-| `discovery` | 21 | Twelve audits without the questions |
-| `intent-lab` | None | The change-intent prototype |
-| `earlier/lab` | Before test 1 | The runs that shaped the questions |
+| [Before 1](experiments/00-before-test-1/README.md) | The runs that shaped the questions | Prose and CALM both beat a brief with no rules in it |
+| | **Keeping a record** | |
+| [1](experiments/01-more-markdown/README.md) | Does more Markdown help or distract? | More didn't hurt. Losing the older notes did |
+| [2](experiments/02-better-record-better-code/README.md) | Does a better record lead to better code? | We couldn't tell |
+| [3](experiments/03-catching-a-lost-call/README.md) | Can a check catch a lost call? | Yes in both formats, once someone lists the calls that must exist |
+| | **Following the rules** | |
+| [4](experiments/04-unusual-rule-handover/README.md) | Does an unusual rule survive a handover? | Written down 15/15, not written down 0/3 |
+| [5](experiments/05-what-passing-tests-miss/README.md) | What do passing tests miss? | 12/12 passed every check, and 8 of them lost a flag |
+| [6](experiments/06-finding-the-rule/README.md) | Can an agent find the rule from a change? | Mostly, if it sees the change and not only the file paths |
+| [7](experiments/07-shortening-the-context/README.md) | Can a tool shorten what an agent reads? | A little, and not safely |
+| | **One step at a time** | |
+| [8](experiments/08-valid-design-wrong-time/README.md) | Can a valid design still be the wrong change? | Yes. The same design was rejected early and accepted later |
+| [9](experiments/09-doing-only-todays-step/README.md) | Do agents do only today's step? | Nobody jumped ahead. A worked example fixed the switch |
+| [10](experiments/10-stopping-an-unsafe-release/README.md) | Will a reviewer stop an unsafe release? | 126/126 stopped, given an explicit policy |
+| [11](experiments/11-rename-split-remove/README.md) | What survives a rename, a split and a removal? | 9/9 read their record right, and 7/9 records were still right |
+| [12](experiments/12-review-skill/README.md) | Does a review skill catch more mistakes? | 15/15 faults found with it, and 15/15 without |
+| | **The large migration** | |
+| [13](experiments/13-canvas-migration/README.md) | Can agents move a feature across two products? | Met the design: indexed prose 8/12, CALM 8/12, brief only 0/6 |
+| [14](experiments/14-automated-checks/README.md) | Do automated checks help? | Not in this round: 7/12 without them, 4/12 with them |
+| [15](experiments/15-stronger-checks/README.md) | Do stronger checks help? | A little, perhaps: 6/12 without them, 8/12 with them |
+| | **Fixing what the checks catch** | |
+| [16](experiments/16-blocking-a-bad-handover/README.md) | Does blocking a bad handover help? | It stopped known failures, but 9/12 were delivered either way |
+| [17](experiments/17-retry-or-change-model/README.md) | After a failure, retry or change model? | A retry fixed compiler errors, not unfinished moves |
+| [18](experiments/18-choosing-the-repair-model/README.md) | Can the checks choose the repair model? | 6/6 repaired, without needing the architecture to choose |
+| | **Auditing the work** | |
+| [19](experiments/19-audit-with-questions/README.md) | Do CALM records help an auditor? | All eight scored 11/11, with or without them |
+| [20](experiments/20-recording-from-outside/README.md) | Can we record the work from outside the agent? | What changed, yes. Who did it and who approved it, no |
+| [21](experiments/21-audit-without-questions/README.md) | Can an auditor find a fault by itself? | 95 of 96 found, and nobody traced one to its source |
 
-Most folders have their own README, with the method, the limits and how to replay it.
+If you only read three, I'd start with [13](experiments/13-canvas-migration/README.md) for the main comparison, [5](experiments/05-what-passing-tests-miss/README.md) for how a rule gets lost while every test passes, and [15](experiments/15-stronger-checks/README.md) for the test we got wrong.
 
-## Rescore it offline
+## Words I use throughout
 
-You need Node 26. These commands read the saved evidence. They don't call a model or rebuild the applications.
+| Term | What I mean |
+| --- | --- |
+| Brief only | The task and the repository, with its normal contributor guides and no design |
+| Indexed prose | An architecture model written in Markdown, with component IDs, a list of connections and numbered rules |
+| CALM | The same components, connections and rules as CALM JSON |
+| Guided | Had the design, in either format |
+| Haiku, Sonnet, Sol | Claude Haiku 5.5, Claude Sonnet 5.6 and GPT-6.2 Sol. The reviewers in test 19 were GPT-6.1 Sol |
+| Hub, Canvas | CALM Hub, which stores and draws architectures, and the visual editor in CALM's VS Code extension |
+| Decorator | A CALM file that attaches extra information to an architecture without changing it |
+
+The samples are small, most conditions ran once and everything used one codebase. Nothing here ranks the models, and nothing here shows that the two formats are equivalent.
+
+## How the repository is laid out
+
+| Folder | What's in it |
+| --- | --- |
+| [`experiments`](experiments) | One folder per experiment, with its README and its evidence |
+| [`shared`](shared/README.md) | Evidence that belongs to more than one experiment |
+| [`prototype`](prototype/README.md) | A worked example of recording what a change is meant to do |
+
+Inside the evidence folders you'll find a second README with the original notes. Agents wrote those while the work was going on. They're more detailed and much more technical, and some use earlier names for things. I've left all of the evidence exactly as it was recorded.
+
+## Check the scores
+
+You need Linux and Node 26.
 
 ```sh
-for t in canvas gates links repair escalation routing; do
-  (cd "$t" && sha256sum -c SHA256SUMS --quiet && node score.mjs --verify > /dev/null && echo "$t ok")
-done
-node audit-trial/admin/verify.mjs
-node audit-trial/admin/score.mjs --reveal
-node live/verify.mjs
-(cd discovery && sha256sum -c SHA256SUMS --quiet && node prepare.mjs && node check.mjs && node report.mjs) > /dev/null && echo "discovery ok"
+./verify.sh
 ```
 
-Rerunning the agents will give you different answers.
+It rescores tests 1, 4, 5, 6 and 13 to 21 from the saved evidence. It doesn't call a model or run any of the agents' patches. The rest need a checkout of the [FINOS monorepo](https://github.com/finos/architecture-as-code), and their notes say how. Rerunning the agents will give you different answers.
 
-## Before you run anything else
-
-Agents wrote the patches, and none of them has been merged or reviewed for release. Treat them as untrusted code, and use a disposable machine without credentials if you want to build one.
-
-The hashes show that a file hasn't changed. They don't show who made it or when.
+Agents wrote the patches, and none of them has been merged or reviewed for release. Treat them as untrusted code, and use a disposable machine without credentials if you want to build one. The checksums show that a file hasn't changed. They don't show who made it or when.
 
 ## Licence
 
-Apache 2.0, the same as the [FINOS monorepo](https://github.com/finos/architecture-as-code) that the patches are based on. See `NOTICE`.
+Apache 2.0, the same as the [FINOS monorepo](https://github.com/finos/architecture-as-code) that the patches are based on. See [NOTICE](NOTICE).
