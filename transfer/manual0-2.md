@@ -1,0 +1,43 @@
+# Hub discovery
+
+## Components and direct calls
+
+The REST API (rest) and the MCP tools (mcp) each call both the list service (lists) and search (search). Lists calls the shared archive metadata service (archive) and storage (store). Archive calls store. Search calls the index component (index), which calls the MongoDB (mongo) and standalone (nitrite) backends directly. Counts (counts) calls only archive. Explicit reads (read) call archive and store directly. Storage uses the MongoDB and standalone backends. These are all the direct calls.
+
+## Public entry points
+
+The public entry points are rest, mcp, counts and read.
+
+## Archive visibility
+
+Lists and search hide archived records by default, through both the REST API and the MCP tools. Each accepts an explicit includeArchived override, and setting it includes archived records. Archived records are filtered out before paging or capping, so pages and caps fill only from visible records. Lists page once in provider order.
+
+Counts always omit archived records and accept no override.
+
+Search applies its filtering inside index, using index's own headers. Index never calls archive.
+
+## Archive markers
+
+When archived records are requested, REST emits `archived: true` on hidden rows only. It never emits `archived: false`. This applies to:
+
+- namespace summaries
+- detailed versions, including versions hidden by inheritance from their parent
+- all search hits, including controls
+
+The following carry no archive marker, but archive filtering still applies to them:
+
+- name mappings
+- domain control lists
+- configuration lists
+- simple versions
+- MCP text
+
+## Exact and current reads
+
+An exact read always returns the requested revision, even if that revision is hidden.
+
+To select the current revision, read uses the visible history. If every revision is hidden, it falls back to the complete history. In either case, it takes the history in store order and chooses the last release or, if there is none, the last snapshot.
+
+## Storage
+
+Storage uses the MongoDB and standalone backends and preserves opaque identifiers verbatim.

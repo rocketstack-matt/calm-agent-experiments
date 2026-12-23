@@ -1,0 +1,69 @@
+diff --git a/calm-diagram/src/layout/card.test.ts b/calm-diagram/src/layout/card.test.ts
+index f35f8097102efdbb6f50041f1510e030cdc20286..3bf4462a3323c6d69e2cbae42d3fff7da63ec41e 100644
+--- a/calm-diagram/src/layout/card.test.ts
++++ b/calm-diagram/src/layout/card.test.ts
+@@ -18,6 +18,10 @@ describe('labelLines', () => {
+   it('gives one empty line for an empty label', () => {
+     expect(labelLines('', 100, measure)).toEqual(['']);
+   });
++
++  it('never breaks a long word inside an emoji', () => {
++    expect(labelLines('a😀😀😀', 20, (text) => [...text].length * 10)).toEqual(['a😀', '😀😀']);
++  });
+ });
+ 
+ describe('estimateTextWidth', () => {
+diff --git a/calm-plugins/vscode/src/webview/App.tsx b/calm-plugins/vscode/src/webview/App.tsx
+index 9fe782481c39858f07da9ba8204064821643b16e..322d8f7fc4be61f10f7c55ae55019accec0e8509 100644
+--- a/calm-plugins/vscode/src/webview/App.tsx
++++ b/calm-plugins/vscode/src/webview/App.tsx
+@@ -873,7 +873,8 @@ function CanvasApp() {
+             const STANDARD_VARIANTS = new Set(['connects', 'interacts', 'deployed-in', 'composed-of', 'options']);
+             const customVariantLabel = !STANDARD_VARIANTS.has(variant) ? variant : '';
+             const rawLabel = (data.protocol as string) || (data.description as string) || customVariantLabel;
+-            const label = rawLabel && rawLabel.length > 30 ? rawLabel.slice(0, 30) + '...' : rawLabel;
++            const labelChars = rawLabel ? [...rawLabel] : [];
++            const label = labelChars.length > 30 ? labelChars.slice(0, 30).join('') + '...' : rawLabel;
+             const direction = (data.direction as string) ?? 'source-to-target';
+             const arrow = { type: MarkerType.ArrowClosed, width: 15, height: 15 };
+             const markerEnd = (direction === 'source-to-target' || direction === 'bidirectional') ? arrow : undefined;
+diff --git a/calm-plugins/vscode/src/webview/transforms/calm-parser.test.ts b/calm-plugins/vscode/src/webview/transforms/calm-parser.test.ts
+index 990bd7bdfca026a30d67c5628c29fd7170054fe8..58ebd3a6c7ff2eea030f2f70a43bf52686941585 100644
+--- a/calm-plugins/vscode/src/webview/transforms/calm-parser.test.ts
++++ b/calm-plugins/vscode/src/webview/transforms/calm-parser.test.ts
+@@ -362,5 +362,21 @@ describe('parseCALMData - nodes with several parents', () => {
+         ));
+         expect(result.nodes.map((n) => n.data.calmId).sort()).toEqual(['a', 'b']);
+     });
++
++    it('cuts a long relationship label at code points, so that an emoji is never split', () => {
++        const description = `${'a'.repeat(29)}😀b`;
++        const result = parseCALMData(arch(
++            [
++                { 'unique-id': 'user', 'node-type': 'actor', name: 'User' },
++                { 'unique-id': 'app', 'node-type': 'webclient', name: 'App' },
++            ],
++            [{
++                'unique-id': 'rel-1',
++                'relationship-type': { interacts: { actor: 'user', nodes: ['app'] } },
++                description,
++            }]
++        ));
++        expect(result.edges[0].label).toBe(`${'a'.repeat(29)}😀...`);
++    });
+ });
+ 
+diff --git a/calm-plugins/vscode/src/webview/transforms/calm-parser.ts b/calm-plugins/vscode/src/webview/transforms/calm-parser.ts
+index 94efc893f19e9e9e4fe51b0ce2f6cc97f64c676e..8346e1f674accb3dc982b6d1db1a6095a4683dc2 100644
+--- a/calm-plugins/vscode/src/webview/transforms/calm-parser.ts
++++ b/calm-plugins/vscode/src/webview/transforms/calm-parser.ts
+@@ -19,7 +19,8 @@ const MAX_LABEL_LENGTH = 30;
+ 
+ function truncate(text: string | undefined, max: number): string | undefined {
+     if (!text) return text;
+-    return text.length > max ? text.slice(0, max) + '...' : text;
++    const chars = [...text];
++    return chars.length > max ? chars.slice(0, max).join('') + '...' : text;
+ }
+ 
+ const NODE_WIDTH = DEFAULT_DETAIL_NODE_VISUAL.width;

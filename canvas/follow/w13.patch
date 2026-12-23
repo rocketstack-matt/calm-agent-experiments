@@ -1,0 +1,62 @@
+diff --git a/calm-models/src/lens/c4-fit.ts b/calm-models/src/lens/c4-fit.ts
+index 90c170ed3cc8fa1f73fb891f3d194a005a8d4319..aff7ebaa00d062d36dc5808e45309cfdf2ad5b94 100644
+--- a/calm-models/src/lens/c4-fit.ts
++++ b/calm-models/src/lens/c4-fit.ts
+@@ -1,11 +1,11 @@
+ // The limits of lens.schema.json for hubApi 0. Hub refuses the whole reply when one field is over its limit.
+ const MAX = { id: 128, calm: 256, calmIds: 32, label: 200, text: 500, technology: 200, title: 200, param: 128, itemLabel: 100, items: 200 } as const;
+ 
+-/** Cuts text to `max` UTF-16 units, as Hub counts them, and marks the cut with an ellipsis. */
++/** Cuts text to `max` code points and marks the cut with an ellipsis. A surrogate pair is never split. */
+ export function clip(value: string, max: number): string {
+-    if (value.length <= max) return value;
+-    const end = /[\uD800-\uDBFF]/.test(value[max - 2]) ? max - 2 : max - 1;
+-    return `${value.slice(0, end)}…`;
++    const chars = [...value];
++    if (chars.length <= max) return value;
++    return `${chars.slice(0, max - 1).join('')}…`;
+ }
+ 
+ function hash(value: string): string {
+diff --git a/calm-models/src/lens/clip.spec.ts b/calm-models/src/lens/clip.spec.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..5e7ac8eea75c3ed9c3d1406107bcdc9fdd69f528
+--- /dev/null
++++ b/calm-models/src/lens/clip.spec.ts
+@@ -0,0 +1,16 @@
++import { describe, expect, it } from 'vitest';
++import { clip as c4Clip } from './c4-fit.js';
++import { clip as layersClip } from './layers-fit.js';
++
++describe.each([['c4', c4Clip], ['layers', layersClip]])('clip (%s)', (_, clip) => {
++    it('keeps ASCII text and cuts it with an ellipsis at the limit', () => {
++        expect(clip('abcde', 5)).toBe('abcde');
++        expect(clip('abcdef', 5)).toBe('abcd…');
++    });
++
++    it('never splits an emoji, and counts it as one character', () => {
++        expect(clip('a😀😀😀', 3)).toBe('a😀…');
++        expect(clip('😀😀😀😀', 3)).toBe('😀😀…');
++        expect(clip('aaa😀', 4)).toBe('aaa😀');
++    });
++});
+diff --git a/calm-models/src/lens/layers-fit.ts b/calm-models/src/lens/layers-fit.ts
+index fad7b71bcc76a62d7244cb882f0721e2d19cda8b..4a962652b15acac935fcf00b9ad4e9cc3a856364 100644
+--- a/calm-models/src/lens/layers-fit.ts
++++ b/calm-models/src/lens/layers-fit.ts
+@@ -1,11 +1,11 @@
+ // The limits of lens.schema.json for hubApi 0. Hub refuses the whole reply when one field is over its limit.
+ const MAX = { id: 128, calm: 256, label: 200, text: 500, technology: 200, title: 200, param: 128, itemLabel: 100, items: 200 } as const;
+ 
+-/** Cuts text to `max` UTF-16 units, as Hub counts them, and marks the cut with an ellipsis. */
++/** Cuts text to `max` code points and marks the cut with an ellipsis. A surrogate pair is never split. */
+ export function clip(value: string, max: number): string {
+-    if (value.length <= max) return value;
+-    const end = /[\uD800-\uDBFF]/.test(value[max - 2]) ? max - 2 : max - 1;
+-    return `${value.slice(0, end)}…`;
++    const chars = [...value];
++    if (chars.length <= max) return value;
++    return `${chars.slice(0, max - 1).join('')}…`;
+ }
+ 
+ function hash(value: string): string {

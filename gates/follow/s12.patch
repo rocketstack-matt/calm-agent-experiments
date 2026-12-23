@@ -1,0 +1,174 @@
+diff --git a/calm-hub-ui/src/extensions/lens/geometry.test.ts b/calm-hub-ui/src/extensions/lens/geometry.test.ts
+index f95e7b04f67de6362da5713798c934517e66248f..12e5a049ffadb74183cc7e02eb9aca2cb846117a 100644
+--- a/calm-hub-ui/src/extensions/lens/geometry.test.ts
++++ b/calm-hub-ui/src/extensions/lens/geometry.test.ts
+@@ -1,6 +1,6 @@
+ import { describe, expect, it } from 'vitest';
+ import type { Shape } from '../../model/lens.js';
+-import { fitShape, mapPath, placePart, placeSlot, wrap } from './geometry.js';
++import { fitShape, mapPath, placePart, placeSlot, textWidth, wrap } from './geometry.js';
+ 
+ const box = (fields: Partial<Shape> = {}): Shape => ({
+     viewBox: [0, 0, 100, 50],
+@@ -69,4 +69,17 @@ describe('text', () => {
+         expect(text?.lines).toHaveLength(1);
+         expect(text?.lines[0].text.endsWith('…')).toBe(true);
+     });
++
++    it('counts an emoji as one character, and breaks a long word between code points', () => {
++        expect(textWidth('😀', 13)).toBe(textWidth('x', 13));
++        expect(wrap('😀😀😀😀', 3.5 * textWidth('x', 13), 13)).toEqual(['😀😀😀', '😀']);
++    });
++
++    it('cuts a line with an ellipsis that does not split an emoji', () => {
++        const fit = fitShape(box(), undefined, undefined, 100, 50);
++        const slot = { x: 0, y: 0, width: 100, height: 18 };
++        const cut = '😀'.repeat(12) + '…';
++        expect(placeSlot(slot, fit, '😀'.repeat(30))?.lines[0].text).toBe(cut);
++        expect(placeSlot(slot, fit, ['😀'.repeat(30)])?.lines[0].text).toBe(cut);
++    });
+ });
+diff --git a/calm-hub-ui/src/extensions/lens/geometry.ts b/calm-hub-ui/src/extensions/lens/geometry.ts
+index beb566751d65a9838d35d308bdfa46d98ea8d67d..88627d177e56515c7c092fcc77dada8227b48275 100644
+--- a/calm-hub-ui/src/extensions/lens/geometry.ts
++++ b/calm-hub-ui/src/extensions/lens/geometry.ts
+@@ -3,12 +3,15 @@ import type { LensNode, Part, Pin, Port, Shape, Slot } from '../../model/lens.js
+ export const FONT_SIZE = { small: 11, normal: 13, large: 16 } as const;
+ export const LINE_HEIGHT = 1.3;
+ 
++/** Unicode code points, so that a surrogate pair is one character and a cut never splits it. */
++const codePoints = (text: string): string[] => [...text];
++
+ /**
+  * An estimate of the text width, so that layout gives the same result in every browser and in tests. Hub sets the
+  * font, so the estimate is close; the slot clips what is over.
+  */
+ export function textWidth(text: string, size: number, bold = false): number {
+-    return text.length * size * (bold ? 0.6 : 0.55);
++    return codePoints(text).length * size * (bold ? 0.6 : 0.55);
+ }
+ 
+ /** Wraps text into lines that fit the width. A word longer than the width breaks. */
+@@ -20,15 +23,16 @@ export function wrap(text: string, width: number, size: number, bold = false): s
+         for (const word of paragraph.split(/\s+/).filter(Boolean)) {
+             for (let rest = word; rest; ) {
+                 const candidate = line ? `${line} ${rest}` : rest;
+-                if (candidate.length <= perLine) {
++                if (codePoints(candidate).length <= perLine) {
+                     line = candidate;
+                     rest = '';
+                 } else if (line) {
+                     lines.push(line);
+                     line = '';
+                 } else {
+-                    lines.push(rest.slice(0, perLine));
+-                    rest = rest.slice(perLine);
++                    const pieces = codePoints(rest);
++                    lines.push(pieces.slice(0, perLine).join(''));
++                    rest = pieces.slice(perLine).join('');
+                 }
+             }
+         }
+@@ -41,16 +45,17 @@ export function wrap(text: string, width: number, size: number, bold = false): s
+ export function clamp(lines: string[], max: number, width: number, size: number, bold = false): string[] {
+     if (lines.length <= max) return lines;
+     const kept = lines.slice(0, Math.max(1, max));
+-    const last = kept[kept.length - 1];
++    const last = codePoints(kept[kept.length - 1]);
+     const perLine = Math.max(1, Math.floor(width / textWidth('x', size, bold)));
+-    kept[kept.length - 1] = `${last.slice(0, Math.max(0, Math.min(last.length, perLine - 1)))}…`;
++    kept[kept.length - 1] = `${last.slice(0, Math.max(0, perLine - 1)).join('')}…`;
+     return kept;
+ }
+ 
+ /** One line, cut with an ellipsis when it is too wide. */
+ export function fitLine(text: string, width: number, size: number, bold = false): string {
+     const perLine = Math.max(1, Math.floor(width / textWidth('x', size, bold)));
+-    return text.length <= perLine ? text : `${text.slice(0, Math.max(0, perLine - 1))}…`;
++    const pieces = codePoints(text);
++    return pieces.length <= perLine ? text : `${pieces.slice(0, Math.max(0, perLine - 1)).join('')}…`;
+ }
+ 
+ const slotFont = (slot: Slot) => FONT_SIZE[slot.size ?? 'normal'];
+diff --git a/calm-plugins/vscode/src/webview/App.tsx b/calm-plugins/vscode/src/webview/App.tsx
+index 9fe782481c39858f07da9ba8204064821643b16e..d5c90ab7e9e36b6b4125a26bb323e5b54bd926e5 100644
+--- a/calm-plugins/vscode/src/webview/App.tsx
++++ b/calm-plugins/vscode/src/webview/App.tsx
+@@ -77,6 +77,7 @@ import type { CanvasFeatureDropContext } from './features/types';
+ import { CanvasFeatureSlot } from './features/CanvasFeatureSlot';
+ import { useFeatureRuntimeRevision } from './features/runtime-invalidation';
+ import { isEmptyDocument } from './utils/empty-document';
++import { truncate } from './utils/text';
+ 
+ const SUPPRESS_ECHO_MS = 1200;
+ function isInputDOMNode(e: KeyboardEvent): boolean {
+@@ -873,7 +874,7 @@ function CanvasApp() {
+             const STANDARD_VARIANTS = new Set(['connects', 'interacts', 'deployed-in', 'composed-of', 'options']);
+             const customVariantLabel = !STANDARD_VARIANTS.has(variant) ? variant : '';
+             const rawLabel = (data.protocol as string) || (data.description as string) || customVariantLabel;
+-            const label = rawLabel && rawLabel.length > 30 ? rawLabel.slice(0, 30) + '...' : rawLabel;
++            const label = truncate(rawLabel, 30);
+             const direction = (data.direction as string) ?? 'source-to-target';
+             const arrow = { type: MarkerType.ArrowClosed, width: 15, height: 15 };
+             const markerEnd = (direction === 'source-to-target' || direction === 'bidirectional') ? arrow : undefined;
+diff --git a/calm-plugins/vscode/src/webview/transforms/calm-parser.ts b/calm-plugins/vscode/src/webview/transforms/calm-parser.ts
+index 94efc893f19e9e9e4fe51b0ce2f6cc97f64c676e..c915cc7169fc9967e9f3a05e7b93527c3728d8ec 100644
+--- a/calm-plugins/vscode/src/webview/transforms/calm-parser.ts
++++ b/calm-plugins/vscode/src/webview/transforms/calm-parser.ts
+@@ -7,6 +7,7 @@ import type { CalmArchitecture } from './calm-editor-transformer';
+ import type { CalmFlow } from '../../core/types';
+ import { getDetailNodeVisual, DEFAULT_DETAIL_NODE_VISUAL } from '../canvas/nodes/nodeVisuals';
+ import { splitEdgeMetadata } from './edge-metadata';
++import { truncate } from '../utils/text';
+ 
+ export interface ParsedCALMData {
+     nodes: Node[];
+@@ -17,11 +18,6 @@ export interface ParsedCALMData {
+ 
+ const MAX_LABEL_LENGTH = 30;
+ 
+-function truncate(text: string | undefined, max: number): string | undefined {
+-    if (!text) return text;
+-    return text.length > max ? text.slice(0, max) + '...' : text;
+-}
+-
+ const NODE_WIDTH = DEFAULT_DETAIL_NODE_VISUAL.width;
+ const NODE_HEIGHT = DEFAULT_DETAIL_NODE_VISUAL.height;
+ const GROUP_PADDING = 50;
+diff --git a/calm-plugins/vscode/src/webview/utils/text.test.ts b/calm-plugins/vscode/src/webview/utils/text.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ca6517440d480a89454a684cca1d374f15bf97bf
+--- /dev/null
++++ b/calm-plugins/vscode/src/webview/utils/text.test.ts
+@@ -0,0 +1,19 @@
++import { describe, expect, it } from 'vitest';
++import { truncate } from './text';
++
++describe('truncate', () => {
++    it('keeps text that fits, and an empty or missing text', () => {
++        expect(truncate('abc', 3)).toBe('abc');
++        expect(truncate('', 3)).toBe('');
++        expect(truncate(undefined, 3)).toBeUndefined();
++    });
++
++    it('cuts ASCII text to the limit and appends three dots', () => {
++        expect(truncate('abcdefghij', 4)).toBe('abcd...');
++    });
++
++    it('cuts by code point, so an emoji is never split', () => {
++        expect(truncate('😀😀😀', 2)).toBe('😀😀...');
++        expect(truncate('a😀b😀', 2)).toBe('a😀...');
++    });
++});
+diff --git a/calm-plugins/vscode/src/webview/utils/text.ts b/calm-plugins/vscode/src/webview/utils/text.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..01b0e295062e17379c2c28f5f3a00ec551e92148
+--- /dev/null
++++ b/calm-plugins/vscode/src/webview/utils/text.ts
+@@ -0,0 +1,6 @@
++/** Cuts text to `max` code points and appends `...`, so that a surrogate pair is never split. */
++export function truncate(text: string | undefined, max: number): string | undefined {
++    if (!text) return text;
++    const chars = [...text];
++    return chars.length > max ? `${chars.slice(0, max).join('')}...` : text;
++}

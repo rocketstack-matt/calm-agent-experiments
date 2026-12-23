@@ -1,0 +1,241 @@
+diff --git a/calm-hub/src/main/java/org/finos/calm/domain/namespaces/NamespaceResourceSummary.java b/calm-hub/src/main/java/org/finos/calm/domain/namespaces/NamespaceResourceSummary.java
+index 3483a4bce..dfd7dfd07 100644
+--- a/calm-hub/src/main/java/org/finos/calm/domain/namespaces/NamespaceResourceSummary.java
++++ b/calm-hub/src/main/java/org/finos/calm/domain/namespaces/NamespaceResourceSummary.java
+@@ -1,129 +1,141 @@
+ package org.finos.calm.domain.namespaces;
+ 
+ import com.fasterxml.jackson.annotation.JsonInclude;
+ import com.fasterxml.jackson.annotation.JsonIgnore;
+ import jakarta.json.bind.annotation.JsonbTransient;
+ import io.quarkus.runtime.annotations.RegisterForReflection;
++import org.finos.calm.domain.Archivable;
+ import org.finos.calm.domain.CustomIdentifiable;
+ import org.finos.calm.domain.Tags;
+ import org.finos.calm.domain.WriteStamps;
+ 
+ import java.util.Objects;
+ 
+ @RegisterForReflection
+-public class NamespaceResourceSummary implements CustomIdentifiable {
++public class NamespaceResourceSummary implements CustomIdentifiable, Archivable {
+     private String name;
+     private String description;
+     private String id;
+     private int versionCount;
+     private String customId;
+     private Tags tags;
+     private WriteStamps stamps;
++    private Boolean archived;
+ 
+     public NamespaceResourceSummary(String name, String description, Integer id, int versionCount) {
+         this(name, description, id == null ? null : String.valueOf(id), versionCount, null);
+     }
+ 
+     public NamespaceResourceSummary(String name, String description, String id, int versionCount) {
+         this(name, description, id, versionCount, null);
+     }
+ 
+     public NamespaceResourceSummary(String name, String description, Tags tags, String id, int versionCount) {
+         this(name, description, id, versionCount, tags);
+     }
+ 
+     private NamespaceResourceSummary(String name, String description, String id, int versionCount, Tags tags) {
+         this.name = name;
+         this.description = description;
+         this.id = id;
+         this.versionCount = versionCount;
+         this.tags = tags;
+     }
+ 
+     public String getName() {
+         return name;
+     }
+ 
+     public void setName(String name) {
+         this.name = name;
+     }
+ 
+     public String getDescription() {
+         return description;
+     }
+ 
+     public void setDescription(String description) {
+         this.description = description;
+     }
+ 
+     @Override
+     public String getId() {
+         return id;
+     }
+ 
+     public void setId(String id) {
+         this.id = id;
+     }
+ 
+     public void setId(Integer id) {
+         this.id = id == null ? null : String.valueOf(id);
+     }
+ 
+     public int getVersionCount() {
+         return versionCount;
+     }
+ 
+     @JsonInclude(JsonInclude.Include.NON_NULL)
+     public Tags getTags() {
+         return tags;
+     }
+ 
+     @Override
+     public String getCustomId() {
+         return customId;
+     }
+ 
+     @Override
+     public void setCustomId(String customId) {
+         this.customId = customId;
+     }
+ 
+     // JSON-B has no unwrapping, so the stamp fields are getters of their own.
+     @JsonbTransient
+     @JsonIgnore
+     public WriteStamps getStamps() {
+         return stamps;
+     }
+ 
+     public String getCreationDateTime() {
+         return stamps == null ? null : stamps.creationDateTime();
+     }
+ 
+     public String getCreatedBy() {
+         return stamps == null ? null : stamps.createdBy();
+     }
+ 
+     public String getUpdateDateTime() {
+         return stamps == null ? null : stamps.updateDateTime();
+     }
+ 
+     public String getUpdatedBy() {
+         return stamps == null ? null : stamps.updatedBy();
+     }
+ 
+     public void setStamps(WriteStamps stamps) {
+         this.stamps = stamps;
+     }
+ 
++    @JsonInclude(JsonInclude.Include.NON_NULL)
++    public Boolean getArchived() {
++        return archived;
++    }
++
++    @Override
++    public void markArchived() {
++        archived = Boolean.TRUE;
++    }
++
+     @Override
+     public boolean equals(Object o) {
+         if (o == null || getClass() != o.getClass()) return false;
+         NamespaceResourceSummary that = (NamespaceResourceSummary) o;
+-        return versionCount == that.versionCount && Objects.equals(name, that.name) && Objects.equals(description, that.description) && Objects.equals(id, that.id) && Objects.equals(customId, that.customId) && Objects.equals(tags, that.tags) && Objects.equals(stamps, that.stamps);
++        return versionCount == that.versionCount && Objects.equals(name, that.name) && Objects.equals(description, that.description) && Objects.equals(id, that.id) && Objects.equals(customId, that.customId) && Objects.equals(tags, that.tags) && Objects.equals(stamps, that.stamps) && Objects.equals(archived, that.archived);
+     }
+ 
+     @Override
+     public int hashCode() {
+-        return Objects.hash(name, description, id, versionCount, customId, tags, stamps);
++        return Objects.hash(name, description, id, versionCount, customId, tags, stamps, archived);
+     }
+ }
+diff --git a/calm-hub/src/main/java/org/finos/calm/resources/ArchivedItems.java b/calm-hub/src/main/java/org/finos/calm/resources/ArchivedItems.java
+index 4225225b4..333d7e4fb 100644
+--- a/calm-hub/src/main/java/org/finos/calm/resources/ArchivedItems.java
++++ b/calm-hub/src/main/java/org/finos/calm/resources/ArchivedItems.java
+@@ -1,62 +1,83 @@
+ package org.finos.calm.resources;
+ 
++import org.finos.calm.domain.Archivable;
+ import org.finos.calm.store.PageRequest;
+ 
+ import java.util.List;
+ import java.util.Set;
+ import java.util.function.Function;
+ import java.util.function.Supplier;
+ 
+ /**
+- * Leaves archived documents and versions out of a list unless the caller asks for them (#2856). The archived ids are
+- * read only when they are needed, so a request with {@code includeArchived=true} costs nothing extra.
++ * Leaves archived documents and versions out of a list unless the caller asks for them (#2856). An inclusive list marks
++ * each archived {@link Archivable} entry. The archived ids are read only to filter or to mark, so an inclusive list of
++ * other entries does not read them.
+  */
+ public final class ArchivedItems {
+ 
+     /** Added to the description of each list route. */
+     public static final String DESCRIPTION = " Archived items are left out unless includeArchived=true.";
+ 
+     /** Reads a page of a list. A store method throws its own checked exceptions, so the type carries them. */
+     @FunctionalInterface
+     public interface Fetch<T, E extends Exception> {
+         List<T> apply(PageRequest page) throws E;
+     }
+ 
+     private ArchivedItems() {
+     }
+ 
+-    /** @return {@code items} without the ones whose id is archived, or {@code items} itself if none is */
++    /**
++     * @return {@code items} without the ones whose id is archived, or {@code items} itself if none is or if
++     * {@code includeArchived} is set
++     */
+     public static <T> List<T> visible(List<T> items, Function<T, String> idOf, boolean includeArchived,
+                                       Supplier<Set<String>> archivedIds) {
+         if (includeArchived) {
++            mark(items, idOf, archivedIds);
+             return items;
+         }
+         return without(items, idOf, archivedIds.get());
+     }
+ 
+     /**
+      * A paged list. When no document is archived, the store pages as it did before. Otherwise the whole list is read,
+      * filtered and then paged, so that a page holds as many visible documents as the caller asked for.
+      */
+     public static <T, E extends Exception> List<T> visiblePage(PageRequest page, boolean includeArchived,
+                                                                Supplier<Set<String>> archivedIds,
+                                                                Function<T, String> idOf, Fetch<T, E> fetch) throws E {
+-        Set<String> archived = includeArchived ? Set.of() : archivedIds.get();
++        if (includeArchived) {
++            return visible(fetch.apply(page), idOf, true, archivedIds);
++        }
++        Set<String> archived = archivedIds.get();
+         if (archived.isEmpty()) {
+             return fetch.apply(page);
+         }
+         return page.apply(without(fetch.apply(PageRequest.UNPAGED), idOf, archived));
+     }
+ 
+     /** @return {@code versions} without the hidden ones, or {@code versions} itself if none is */
+     public static <T> List<T> visibleVersions(List<T> versions, boolean includeArchived, Supplier<Set<String>> hidden) {
+         return visible(versions, String::valueOf, includeArchived, hidden);
+     }
+ 
++    private static <T> void mark(List<T> items, Function<T, String> idOf, Supplier<Set<String>> archivedIds) {
++        if (items.stream().noneMatch(Archivable.class::isInstance)) {
++            return;
++        }
++        Set<String> archived = archivedIds.get();
++        for (T item : items) {
++            if (item instanceof Archivable entry && archived.contains(idOf.apply(item))) {
++                entry.markArchived();
++            }
++        }
++    }
++
+     private static <T> List<T> without(List<T> items, Function<T, String> idOf, Set<String> hidden) {
+         if (hidden.isEmpty()) {
+             return items;
+         }
+         return items.stream().filter(item -> !hidden.contains(idOf.apply(item))).toList();
+     }
+ }

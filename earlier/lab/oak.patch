@@ -1,0 +1,78 @@
+diff --git a/shared/src/hub/calm-hub-client.spec.ts b/shared/src/hub/calm-hub-client.spec.ts
+index 49d3b26..9761af8 100644
+--- a/shared/src/hub/calm-hub-client.spec.ts
++++ b/shared/src/hub/calm-hub-client.spec.ts
+@@ -715,20 +715,31 @@ describe('CalmHubClient', () => {
+     // ── getMappedResourceLatestVersion ────────────────────────────────────────
+ 
+     describe('getMappedResourceLatestVersion', () => {
+-        it('returns the latest version document', async () => {
+-            mock.onGet('/calm/namespaces/finos/architectures/my-arch').reply(200, { nodes: [] });
++        const endpoint = '/calm/namespaces/finos/architectures/my-arch/versions';
++
++        it.each([
++            { values: ['1.0.0', '1.1.0', '1.2.0-SNAPSHOT'], latest: '1.1.0' },
++            { values: ['1.0.0-SNAPSHOT', '1.1.0-SNAPSHOT'], latest: '1.1.0-SNAPSHOT' },
++            { values: ['f00dbab', '1a2b3c4', '0cafe12'], latest: '0cafe12' },
++            { values: ['1.0.0', '1.1.0-snapshot'], latest: '1.1.0-snapshot' },
++            { values: ['1.0.0', '-SNAPSHOT'], latest: '-SNAPSHOT' }
++        ])('reads $latest from the ordered versions $values', async ({ values, latest }) => {
++            mock.onGet(endpoint).reply(200, { values });
++            mock.onGet(`${endpoint}/${latest}`).reply(200, { nodes: [] });
+ 
+             const result = await client.getMappedResourceLatestVersion('finos', 'my-arch', 'architectures');
+             expect(result).toEqual({ nodes: [] });
++            expect(mock.history.get.map(request => request.url)).toEqual([endpoint, `${endpoint}/${latest}`]);
+         });
+ 
+-        it('throws HubClientError(404) when the mapping does not exist', async () => {
+-            mock.onGet('/calm/namespaces/finos/architectures/missing').reply(404, 'Not found');
++        it.each([200, 404])('reports a missing resource when the versions list is empty or absent (HTTP %i)', async status => {
++            mock.onGet(endpoint).reply(status, { values: [] });
+ 
+-            await expect(client.getMappedResourceLatestVersion('finos', 'missing', 'architectures')).rejects.toMatchObject({
++            await expect(client.getMappedResourceLatestVersion('finos', 'my-arch', 'architectures')).rejects.toMatchObject({
+                 status: 404,
+-                request: 'GET /calm/namespaces/finos/architectures/missing'
++                request: `GET ${endpoint}`
+             });
++            expect(mock.history.get).toHaveLength(1);
+         });
+     });
+ 
+@@ -740,6 +751,7 @@ describe('CalmHubClient', () => {
+ 
+             const result = await client.getMappedResourceByVersion('finos', 'my-arch', '1.0.0', 'architectures');
+             expect(result).toEqual({ nodes: [] });
++            expect(mock.history.get).toHaveLength(1);
+         });
+ 
+         it('throws HubClientError(404) when the version does not exist', async () => {
+diff --git a/shared/src/hub/calm-hub-client.ts b/shared/src/hub/calm-hub-client.ts
+index 922fb9b..77f1baa 100644
+--- a/shared/src/hub/calm-hub-client.ts
++++ b/shared/src/hub/calm-hub-client.ts
+@@ -465,14 +465,16 @@ export class CalmHubClient {
+ 
+     async getMappedResourceLatestVersion(namespace: string, mappingId: string, resourceType: ResourceType): Promise<object> {
+         this.logger.debug(`Getting latest version for namespace=${namespace}, resource type=${resourceType} and mappingId=${mappingId}`);
+-        const endpoint = `/calm/namespaces/${namespace}/${resourceType}/${mappingId}`;
+-        try {
+-            const response = await this.ax.get(endpoint);
+-            this.logger.debug(`Received latest version response: ${JSON.stringify(response.data)}`);
+-            return response.data as object;
+-        } catch (err) {
+-            throw this.wrapError(err, `GET ${endpoint}`);
++        const versions = await this.getMappedResourceVersions(namespace, mappingId, resourceType);
++        // Match Hub's ResourceVersion.latestRelease: store order also covers commit IDs.
++        const snapshotSuffix = '-SNAPSHOT';
++        const latest = versions.findLast(version => version === snapshotSuffix || !version.endsWith(snapshotSuffix))
++            ?? versions.at(-1);
++        if (latest === undefined) {
++            const endpoint = `/calm/namespaces/${namespace}/${resourceType}/${mappingId}/versions`;
++            throw new HubClientError(404, 'No versions found for mapped resource', `GET ${endpoint}`);
+         }
++        return this.getMappedResourceByVersion(namespace, mappingId, latest, resourceType);
+     }
+ 
+     async getMappedResourceByVersion(namespace: string, mappingId: string, version: string, resourceType: ResourceType): Promise<object> {

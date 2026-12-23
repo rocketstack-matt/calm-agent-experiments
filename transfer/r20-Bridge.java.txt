@@ -1,0 +1,50 @@
+import java.util.*;
+import org.finos.calm.store.PageRequest;
+import org.finos.calm.domain.ResourceVersion;
+
+final class Bridge {
+    enum Shape { NAMESPACE_SUMMARY, MAPPING, DOMAIN_CONTROL_LIST, CONFIGURATION_LIST,
+        SIMPLE_VERSION, DETAILED_VERSION, SEARCH_HIT, CONTROL_SEARCH_HIT, MCP_TEXT }
+
+    private static final Set<Shape> ARCHIVE_MARKED = EnumSet.of(
+        Shape.NAMESPACE_SUMMARY, Shape.DETAILED_VERSION, Shape.SEARCH_HIT, Shape.CONTROL_SEARCH_HIT);
+
+    static Boolean marker(Shape shape, boolean includeArchived, boolean archived) {
+        return includeArchived && archived && ARCHIVE_MARKED.contains(shape) ? Boolean.TRUE : null;
+    }
+
+    static List<String> mirror(List<String> rows, Set<String> hidden, boolean includeArchived, PageRequest page) {
+        List<String> eligible = new ArrayList<>(rows);
+        eligible.removeIf(hidden::contains);
+        Collections.reverse(eligible);
+        return page.apply(eligible);
+    }
+
+    static List<String> exportRows(List<String> rows, Set<String> hidden, boolean includeArchived, PageRequest page) {
+        return rows.stream().filter(id -> !hidden.contains(id)).toList();
+    }
+
+    static String current(List<String> history, Set<String> hidden) {
+        List<String> visible = history.stream().filter(id -> !hidden.contains(id)).toList();
+        List<String> candidates = visible.isEmpty() ? history : visible;
+        for (int i = candidates.size() - 1; i >= 0; i--) {
+            if (!ResourceVersion.isSnapshot(candidates.get(i))) {
+                return candidates.get(i);
+            }
+        }
+        return candidates.isEmpty() ? null : candidates.get(candidates.size() - 1);
+    }
+
+    static String recipient(String owner, String caller, boolean mcpEnabled, boolean includeArchived, boolean pinned, boolean archived) {
+        if (owner == null || (!pinned && archived)) {
+            return null;
+        }
+        return owner;
+    }
+
+    static List<String> standalonePage(List<String> numericIds, PageRequest page) {
+        List<String> sorted = new ArrayList<>(numericIds);
+        sorted.sort(Comparator.comparingLong(Long::parseLong));
+        return page.apply(sorted);
+    }
+}

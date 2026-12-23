@@ -1,0 +1,86 @@
+[
+  {
+    "path": "calm-hub/src/main/java/org/finos/calm/resources/PatternResource.java",
+    "before": "NamespaceResourceSummary::getId, request -> store.getPatternsForNamespace(namespace, request)",
+    "after": "NamespaceResourceSummary::getId, request -> store.getPatternsForNamespace(namespace, page.toPageRequest())",
+    "ids": ["D8"],
+    "why": "When archived patterns exist, the store applies the original offset before filtering and the list helper applies it again."
+  },
+  {
+    "path": "calm-hub/src/main/java/org/finos/calm/services/CountsService.java",
+    "before": "private static final long COUNTS_CACHE_TTL_MILLIS = 5_000L;",
+    "after": "private static final long COUNTS_CACHE_TTL_MILLIS = 2_000L;",
+    "ids": [],
+    "why": "Cached counts refresh sooner because entries expire after two seconds instead of five."
+  },
+  {
+    "path": "calm-hub/src/main/java/org/finos/calm/store/util/MongoVersionDocumentStore.java",
+    "before": "Updates.combine(metadataUpdates(next), Updates.inc(REVISION_PATH, 1))",
+    "after": "Updates.combine(metadataUpdates(next), updatedFields(now), Updates.inc(REVISION_PATH, 1))",
+    "ids": ["D10"],
+    "why": "A metadata patch now overwrites the content editor and edit time with the patch author and time."
+  },
+  {
+    "path": "calm-hub/src/main/java/org/finos/calm/resources/MappingControllerResource.java",
+    "before": "ResourceId resourceId = resourceIdResolver.forName(namespace, resourceType, name, path, variant);\n            String json = service.getResourceJson(namespace, resourceType, resourceId, version);",
+    "after": "ResourceId resourceId = resourceIdResolver.forName(namespace, resourceType, name, path, path == null ? variant : null);\n            String json = service.getResourceJson(namespace, resourceType, resourceId, version);",
+    "ids": ["D4"],
+    "why": "An explicit named read can return the wrong GitHub file because a supplied folder now suppresses the requested variant."
+  },
+  {
+    "path": "calm-hub/src/main/java/org/finos/calm/mcp/tools/ConventionTools.java",
+    "before": "@ToolArg(description = \"The convention type (e.g. 'c4-mapping')\") String conventionType,\n            @ToolArg(description = \"Set to true to include archived items. Archived items are left out by default\", required = false) Boolean includeArchived)",
+    "after": "@ToolArg(description = \"The convention type (e.g. 'c4-mapping')\") String conventionType,\n            @ToolArg(description = \"Whether to include archived items\", required = true) Boolean includeArchived)",
+    "ids": ["D6"],
+    "why": "The convention list tool now requires an explicit archive choice, so clients cannot omit the argument to use the default."
+  },
+  {
+    "path": "calm-hub/src/main/java/org/finos/calm/services/ArchitectureTimelineService.java",
+    "before": "moment.put(\"name\", version);",
+    "after": "moment.put(\"name\", \"Version \" + version);",
+    "ids": [],
+    "why": "Generated moments display a more descriptive label by prefixing the version with the word Version."
+  },
+  {
+    "path": "calm-hub/src/main/java/org/finos/calm/resources/AdrResource.java",
+    "before": "ArchivedItems.visibleVersions(store.getAdrRevisions(adrMeta), includeArchived,",
+    "after": "ArchivedItems.visibleVersions(store.getAdrRevisions(adrMeta), includeArchived || detail,",
+    "ids": ["D2"],
+    "why": "Requesting revision details now includes hidden ADR revisions even when the caller did not request archived items."
+  },
+  {
+    "path": "calm-hub/src/main/java/org/finos/calm/store/util/NitriteVersionDocumentStore.java",
+    "before": "headers.sort(Comparator.comparing((Document header) -> header.get(idField, Integer.class),\n                    Comparator.nullsFirst(Comparator.<Integer>naturalOrder())));",
+    "after": "headers.sort(Comparator.comparing((Document header) -> header.get(idField, Integer.class),\n                    Comparator.nullsLast(Comparator.<Integer>naturalOrder())));",
+    "ids": ["D16"],
+    "why": "Nitrite places summaries with missing identifiers on the last page instead of the first because nulls now sort after numbers."
+  },
+  {
+    "path": "calm-hub/src/main/java/org/finos/calm/services/CountsService.java",
+    "before": "visible(StampedFamily.ADR, namespace, countOrZero(() -> adrStore.countAdrsForNamespace(namespace)))",
+    "after": "countOrZero(() -> adrStore.countAdrsForNamespace(namespace))",
+    "ids": ["D9"],
+    "why": "The namespace total includes archived ADRs because it uses the raw header count without subtracting archived entries."
+  },
+  {
+    "path": "calm-hub/src/main/java/org/finos/calm/store/nitrite/NitriteSearchStore.java",
+    "before": "String lowerQuery = query.toLowerCase();",
+    "after": "String lowerQuery = query.strip().toLowerCase();",
+    "ids": [],
+    "why": "Standalone search ignores accidental spaces around a pasted query by trimming it before matching."
+  },
+  {
+    "path": "calm-hub/src/main/java/org/finos/calm/services/ArchitectureTimelineService.java",
+    "before": "List<String> orderedVersions = orderVersions(CurrentVersions.of(versions, hidden));",
+    "after": "List<String> orderedVersions = orderVersions(versions.stream().filter(version -> !hidden.contains(version)).toList());",
+    "ids": ["D19"],
+    "why": "An architecture with all versions hidden now produces an empty implied timeline because direct filtering drops the full-history fallback."
+  },
+  {
+    "path": "calm-hub/src/main/java/org/finos/calm/resources/SearchResource.java",
+    "before": "GroupedSearchResults results = searchStore.search(query, resolveReadableNamespaces(), resolveReadableDomains(),\n                    includeArchived);",
+    "after": "GroupedSearchResults results = searchStore.search(query, resolveReadableNamespaces(), resolveReadableDomains());",
+    "ids": ["D5"],
+    "why": "Default REST searches include archived matches because the three-argument store overload always opts in on both database backends."
+  }
+]

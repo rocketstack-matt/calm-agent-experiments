@@ -1,0 +1,85 @@
+diff --git a/shared/src/hub/calm-hub-client.ts b/shared/src/hub/calm-hub-client.ts
+index 91e7fc5..25a00d9 100644
+--- a/shared/src/hub/calm-hub-client.ts
++++ b/shared/src/hub/calm-hub-client.ts
+@@ -17,6 +17,13 @@ export interface HubNamespaceSummary {
+     description?: string;
+ }
+ 
++export interface HubExtensionSummary {
++    id: string;
++    hubApi: number;
++    version?: string;
++    [key: string]: unknown;
++}
++
+ export interface HubCreateResult {
+     location: string;
+ }
+@@ -270,6 +277,17 @@ export class CalmHubClient {
+         }
+     }
+ 
++    /** Lists enabled extensions in Hub order. */
++    async listExtensions(): Promise<HubExtensionSummary[]> {
++        const endpoint = '/api/calm/extensions';
++        try {
++            const response = await this.ax.get(endpoint);
++            return this.extractValues<HubExtensionSummary>(response.data, `GET ${endpoint}`);
++        } catch (err) {
++            throw this.wrapError(err, `GET ${endpoint}`);
++        }
++    }
++
+     // ── Domains/Controls ─────────────────────────────────────────────────────
+ 
+     /**
+diff --git a/shared/src/hub/calm-hub-client.spec.ts b/shared/src/hub/calm-hub-client.spec.ts
+index 468efa2..c65b2eb 100644
+--- a/shared/src/hub/calm-hub-client.spec.ts
++++ b/shared/src/hub/calm-hub-client.spec.ts
+@@ -285,6 +285,44 @@ describe('CalmHubClient', () => {
+         });
+     });
+ 
++    describe('listExtensions', () => {
++        const endpoint = '/api/calm/extensions';
++
++        it('preserves Hub order and additional extension fields', async () => {
++            const values = [
++                { id: 'timeline', hubApi: 2, version: '1.0.0', views: ['history'] },
++                { id: 'c4', hubApi: 1 }
++            ];
++            mock.onGet(endpoint).reply(200, { values });
++
++            await expect(client.listExtensions()).resolves.toEqual(values);
++        });
++
++        it('returns an empty array when values is absent', async () => {
++            mock.onGet(endpoint).reply(200, {});
++
++            await expect(client.listExtensions()).resolves.toEqual([]);
++        });
++
++        it.each([{ body: null }, { body: [] }, { body: '<html>please log in</html>' }])(
++            'rejects an invalid response body: $body', async ({ body }) => {
++                mock.onGet(endpoint).reply(200, body);
++
++                await expect(client.listExtensions()).rejects.toMatchObject({
++                    name: 'HubClientError', status: 0, request: `GET ${endpoint}`
++                });
++            }
++        );
++
++        it('preserves HTTP errors with the request label', async () => {
++            mock.onGet(endpoint).reply(404, { error: 'Not found' });
++
++            await expect(client.listExtensions()).rejects.toMatchObject({
++                name: 'HubClientError', status: 404, error: 'Not found', request: `GET ${endpoint}`
++            });
++        });
++    });
++
+     // ── auth plugin ──────────────────────────────────────────────────────────
+ 
+     describe('auth plugin', () => {

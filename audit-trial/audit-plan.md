@@ -1,0 +1,3 @@
+# Independent Canvas audit, before dispatch
+
+Frozen manifest: `ead98067b35e5e5413a132d0f2d389a9bb37b0941aa938148c694a65a26d2a8b`. Use the frozen coordinator protocol. Two complete four-reviewer blocks of GPT-6.1 Sol, default effort, fresh contexts, same local tools, no feedback or post-score additions. Dispatch in parallel. The information boundary is by instruction in a shared orb. Record any missing submissions. The unit is one reviewer on this one archive. The primary endpoint is the count of decisions with all primary receipts, out of 11. No timing endpoint: the platform schedules concurrent tasks, and its completion messages do not measure comparable active review time.

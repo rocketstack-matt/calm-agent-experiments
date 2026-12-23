@@ -1,0 +1,112 @@
+diff --git a/calm-diagram/src/lens/geometry.test.ts b/calm-diagram/src/lens/geometry.test.ts
+index 9d758397d180c72c4375ef10382f13b8f204db98..6e2fce46d0d29491a977714490e4698c9fb52e30 100644
+--- a/calm-diagram/src/lens/geometry.test.ts
++++ b/calm-diagram/src/lens/geometry.test.ts
+@@ -1,6 +1,6 @@
+ import { describe, expect, it } from 'vitest';
+ import type { Shape } from './types.js';
+-import { fitShape, mapPath, placePart, placeSlot, wrap } from './geometry.js';
++import { fitShape, mapPath, placePart, placeSlot, textWidth, wrap } from './geometry.js';
+ 
+ const box = (fields: Partial<Shape> = {}): Shape => ({
+     viewBox: [0, 0, 100, 50],
+@@ -63,10 +63,34 @@ describe('text', () => {
+         expect(wrap('ab cd abcdefghij', 5.5 * 13 * 0.55, 13)).toEqual(['ab cd', 'abcde', 'fghij']);
+     });
+ 
++    it('measures each code point as one character', () => {
++        expect(textWidth('a😀🧪', 13)).toBe(textWidth('abc', 13));
++        expect(textWidth('a😀🧪', 13, true)).toBe(textWidth('abc', 13, true));
++    });
++
++    it('fits words and breaks long words at code point boundaries', () => {
++        const width = 3.5 * 13 * 0.55;
++        expect(wrap('a 😀 ab😀cd🧪ef', width, 13)).toEqual(['a 😀', 'ab😀', 'cd🧪', 'ef']);
++    });
++
+     it('cuts text that does not fit the slot, with an ellipsis', () => {
+         const fit = fitShape(box(), undefined, undefined, 100, 50);
+         const text = placeSlot({ x: 0, y: 0, width: 100, height: 18 }, fit, Array(10).fill('word').join(' '));
+         expect(text?.lines).toHaveLength(1);
+         expect(text?.lines[0]?.text.endsWith('…')).toBe(true);
+     });
++
++    it('shortens overlong list rows without splitting emoji or cutting rows that fit', () => {
++        const fit = fitShape(box());
++        const slot = { x: 0, y: 0, width: 3.5 * 13 * 0.55, height: 36 };
++        const text = placeSlot(slot, fit, ['a😀bc', 'a🧪b']);
++        expect(text?.lines.map(({ text }) => text)).toEqual(['a😀…', 'a🧪b']);
++    });
++
++    it('keeps whole emoji when adding an ellipsis to the last visible line', () => {
++        const fit = fitShape(box());
++        const slot = { x: 0, y: 0, width: 3.5 * 13 * 0.55, height: 36 };
++        const text = placeSlot(slot, fit, 'abc\na😀b\nmore');
++        expect(text?.lines.map(({ text }) => text)).toEqual(['abc', 'a😀…']);
++    });
+ });
+diff --git a/calm-diagram/src/lens/geometry.ts b/calm-diagram/src/lens/geometry.ts
+index 1c74d7cf77e4423f14f34e07f9ad2db222886c85..c3ddc682fa9f93227a67323b79b130b9988c43e9 100644
+--- a/calm-diagram/src/lens/geometry.ts
++++ b/calm-diagram/src/lens/geometry.ts
+@@ -8,7 +8,7 @@ export const LINE_HEIGHT = 1.3;
+  * font, so the estimate is close; the slot clips what is over.
+  */
+ export function textWidth(text: string, size: number, bold = false): number {
+-    return text.length * size * (bold ? 0.6 : 0.55);
++    return [...text].length * size * (bold ? 0.6 : 0.55);
+ }
+ 
+ /** Wraps text into lines that fit the width. A word longer than the width breaks. */
+@@ -17,20 +17,21 @@ export function wrap(text: string, width: number, size: number, bold = false): s
+     const lines: string[] = [];
+     for (const paragraph of text.split('\n')) {
+         let line = '';
++        let length = 0;
+         for (const word of paragraph.split(/\s+/).filter(Boolean)) {
+-            for (let rest = word; rest; ) {
+-                const candidate = line ? `${line} ${rest}` : rest;
+-                if (candidate.length <= perLine) {
+-                    line = candidate;
+-                    rest = '';
+-                } else if (line) {
+-                    lines.push(line);
+-                    line = '';
+-                } else {
+-                    lines.push(rest.slice(0, perLine));
+-                    rest = rest.slice(perLine);
+-                }
++            const points = [...word];
++            if (line && length + 1 + points.length <= perLine) {
++                line += ` ${word}`;
++                length += 1 + points.length;
++                continue;
++            }
++            if (line) lines.push(line);
++            let start = 0;
++            for (; start + perLine < points.length; start += perLine) {
++                lines.push(points.slice(start, start + perLine).join(''));
+             }
++            line = start === 0 ? word : points.slice(start).join('');
++            length = points.length - start;
+         }
+         lines.push(line);
+     }
+@@ -43,14 +44,15 @@ export function clamp(lines: string[], max: number, width: number, size: number,
+     const kept = lines.slice(0, Math.max(1, max));
+     const last = kept[kept.length - 1]!;
+     const perLine = Math.max(1, Math.floor(width / textWidth('x', size, bold)));
+-    kept[kept.length - 1] = `${last.slice(0, Math.max(0, Math.min(last.length, perLine - 1)))}…`;
++    kept[kept.length - 1] = `${[...last].slice(0, perLine - 1).join('')}…`;
+     return kept;
+ }
+ 
+ /** One line, cut with an ellipsis when it is too wide. */
+ export function fitLine(text: string, width: number, size: number, bold = false): string {
+     const perLine = Math.max(1, Math.floor(width / textWidth('x', size, bold)));
+-    return text.length <= perLine ? text : `${text.slice(0, Math.max(0, perLine - 1))}…`;
++    const points = [...text];
++    return points.length <= perLine ? text : `${points.slice(0, perLine - 1).join('')}…`;
+ }
+ 
+ const slotFont = (slot: Slot) => FONT_SIZE[slot.size ?? 'normal'];

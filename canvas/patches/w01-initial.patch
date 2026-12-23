@@ -1,0 +1,664 @@
+diff --git a/.github/workflows/build-vscode-extension.yml b/.github/workflows/build-vscode-extension.yml
+index 7c4155f6f34ffef6171762c59eff4791bd24fdee..5637c0e9b4f91e2e76141dc3bc649977dab0b356 100644
+--- a/.github/workflows/build-vscode-extension.yml
++++ b/.github/workflows/build-vscode-extension.yml
+@@ -13,6 +13,7 @@ on:
+             - 'calm-plugins/vscode/**'
+             - 'shared/**'
+             - 'calm-models/**'
++            - 'calm-hub-extensions/c4/src/**'
+             - 'calm-widgets/**'
+             - 'calm-diagram/**'
+             - 'calm-hub/mongo/**'
+diff --git a/calm-plugins/vscode/AGENTS.md b/calm-plugins/vscode/AGENTS.md
+index 0cc31880b8586f807576cf1c85039be24ac4461d..99c010714c0364a8150b555214adc821c891919e 100644
+--- a/calm-plugins/vscode/AGENTS.md
++++ b/calm-plugins/vscode/AGENTS.md
+@@ -79,6 +79,9 @@ The editor title, context menus, keybinding, and CodeLens open the same canvas.
+ - When a document's `$schema` names a pattern, the host reads the pattern's
+   `$schema` (`src/extension/services/pattern-schema.ts`). The reference comes from
+   the document, so keep its folder and host limits.
++- The C4 view (`src/extension/services/local-c4-lens.ts`) runs the C4 extension's lens function in
++  the host on the open document text. It is read only. Keep it free of network calls; mappings that
++  are URLs are refused.
+ - SVG export is implemented in
+   `src/webview/features/import-export/useSvgExport.ts` and saved by
+   `DiagramExportService`.
+diff --git a/calm-plugins/vscode/README.md b/calm-plugins/vscode/README.md
+index 85b657163ffe4b77868b74af8330ed3a11bffc9e..d7fe6e99b33f110e3ce63db9e5833f1ef43dc20f 100644
+--- a/calm-plugins/vscode/README.md
++++ b/calm-plugins/vscode/README.md
+@@ -102,6 +102,17 @@ The extension prompts for a ZIP file, verifies its manifest file list, sizes, an
+ 
+ Both features run inside the extension. You do not need to install the CALM CLI.
+ 
++## C4 view of an open document
++
++Click **C4 view** in the canvas toolbar to see the C4 context, container, component or deployment
++diagram of the open architecture. It works offline, on unsaved edits, and needs no CALM Hub. The
++view is read only: it does not change or send the document. Use the level and system controls to
++switch views, or click a system or container to open its diagram.
++
++The view uses the C4 mapping in `.calm-workspace/config.json` (`c4.mapping`) of the workspace
++folder, or the default mapping of the standard. Detailed architectures are read from files next to
++the document. A mapping that is a URL is not loaded.
++
+ ## Adding node icons and mapping them
+ 
+ The node packs are in the `calm-diagram` package. The extension reads them through
+diff --git a/calm-plugins/vscode/src/extension/services/local-c4-lens.test.ts b/calm-plugins/vscode/src/extension/services/local-c4-lens.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f44b2112eac201b968931c4ce2116acb4a4510ee
+--- /dev/null
++++ b/calm-plugins/vscode/src/extension/services/local-c4-lens.test.ts
+@@ -0,0 +1,117 @@
++import { describe, it, expect, beforeEach, afterEach } from 'vitest';
++import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
++import * as os from 'os';
++import * as path from 'path';
++import { localC4Lens } from './local-c4-lens';
++
++const architecture = {
++    nodes: [
++        { 'unique-id': 'user', 'node-type': 'actor', name: 'User' },
++        { 'unique-id': 'orders', 'node-type': 'system', name: 'Orders' },
++        { 'unique-id': 'api', 'node-type': 'service', name: 'Orders API' },
++    ],
++    relationships: [],
++};
++
++describe('localC4Lens', () => {
++    let root: string;
++    let documentPath: string;
++
++    beforeEach(async () => {
++        root = await mkdtemp(path.join(os.tmpdir(), 'local-c4-lens-'));
++        documentPath = path.join(root, 'orders.architecture.json');
++    });
++
++    afterEach(async () => {
++        await rm(root, { recursive: true, force: true });
++    });
++
++    it('draws the context view of an unsaved document with the default mapping', async () => {
++        const reply = await localC4Lens({
++            documentText: JSON.stringify(architecture),
++            documentPath,
++            level: 'context',
++            scope: null,
++        });
++
++        expect(reply.hubApi).toBe(0);
++        expect(reply.title).toContain('Context diagram');
++        expect(reply.graph.nodes.map((node) => node.id)).toEqual(['__c4-implicit-system__']);
++        expect(reply.panels[0].blocks[0]).toMatchObject({ type: 'alert', text: expect.stringContaining('calm-default-c4-mapping') });
++    });
++
++    it('draws the container view of the scope that the request names', async () => {
++        const reply = await localC4Lens({
++            documentText: JSON.stringify(architecture),
++            documentPath,
++            level: 'container',
++            scope: 'orders',
++        });
++
++        expect(reply.graph.nodes.map((node) => node.id)).toContain('api');
++        expect(reply.graph.nodes.find((node) => node.id === 'api')?.calm).toEqual(['api']);
++    });
++
++    it('reads the C4 mapping of the workspace configuration', async () => {
++        await mkdir(path.join(root, '.calm-workspace'));
++        await writeFile(path.join(root, '.calm-workspace', 'config.json'), JSON.stringify({ c4: { mapping: 'team-c4.json' } }));
++        await writeFile(path.join(root, 'team-c4.json'), JSON.stringify({
++            'unique-id': 'team-c4',
++            'node-types': { actor: 'person', system: 'software-system', service: 'container' },
++        }));
++
++        const reply = await localC4Lens({ documentText: JSON.stringify(architecture), documentPath, workspaceRoot: root, level: 'context', scope: null });
++
++        expect(reply.panels[0].blocks[0]).toMatchObject({ text: expect.stringContaining('team-c4') });
++    });
++
++    it('draws the detailed architecture that the document links to, read from a file next to it', async () => {
++        const linked = {
++            nodes: [{ 'unique-id': 'ledger', 'node-type': 'service', name: 'Ledger' }],
++            relationships: [],
++        };
++        await writeFile(path.join(root, 'orders-detail.json'), JSON.stringify(linked));
++        const withLink = {
++            nodes: [
++                { ...architecture.nodes[0] },
++                {
++                    ...architecture.nodes[1],
++                    details: { 'detailed-architecture': 'orders-detail.json' },
++                },
++                { ...architecture.nodes[2] },
++            ],
++            relationships: [],
++        };
++
++        const reply = await localC4Lens({ documentText: JSON.stringify(withLink), documentPath, level: 'container', scope: 'orders' });
++
++        expect(reply.graph.nodes.map((node) => node.id)).toContain('orders/ledger');
++    });
++
++    it('rejects a workspace mapping that is a URL, so the view never fetches', async () => {
++        await mkdir(path.join(root, '.calm-workspace'));
++        await writeFile(path.join(root, '.calm-workspace', 'config.json'), JSON.stringify({ c4: { mapping: 'https://example.com/m.json' } }));
++
++        await expect(localC4Lens({ documentText: JSON.stringify(architecture), documentPath, workspaceRoot: root, level: 'context', scope: null }))
++            .rejects.toThrow('not from a URL');
++    });
++
++    it('rejects text that is not JSON', async () => {
++        await expect(localC4Lens({ documentText: '{ not json', documentPath, level: 'context', scope: null }))
++            .rejects.toThrow('not valid JSON');
++    });
++
++    it('rejects JSON that is not a CALM architecture', async () => {
++        await expect(localC4Lens({ documentText: JSON.stringify({ nodes: [{ name: 'no id' }] }), documentPath, level: 'context', scope: null }))
++            .rejects.toThrow('not a CALM architecture');
++    });
++
++    it('does not change the document file', async () => {
++        const text = JSON.stringify(architecture);
++        await writeFile(documentPath, text);
++
++        await localC4Lens({ documentText: text, documentPath, level: 'context', scope: null });
++
++        expect(await readFile(documentPath, 'utf8')).toBe(text);
++    });
++});
+diff --git a/calm-plugins/vscode/src/extension/services/local-c4-lens.ts b/calm-plugins/vscode/src/extension/services/local-c4-lens.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..5f1d05923a3b80f9e7148081490594b1c45e013a
+--- /dev/null
++++ b/calm-plugins/vscode/src/extension/services/local-c4-lens.ts
+@@ -0,0 +1,83 @@
++import { readFile } from 'fs/promises';
++import * as path from 'path';
++import {
++    defaultC4Mapping,
++    projectC4,
++    resolveC4Mapping,
++    withDetailedArchitectures,
++    type C4ArchitectureInput,
++    type ResolvedC4Mapping,
++} from '@finos/calm-models/c4';
++import { c4LensReply, parseLensLevel, type LensReply } from '../../../../../calm-hub-extensions/c4/src/lens';
++import { hasArchitectureShape } from '../../../../../calm-hub-extensions/c4/src/problem';
++
++export interface LocalC4LensRequest {
++    /** The text of the open document, which may be unsaved. It is read only. */
++    documentText: string;
++    /** The file of the document. Detailed architectures are read next to it. */
++    documentPath: string;
++    /** The VS Code workspace folder of the document. Its `.calm-workspace/config.json` names the C4 mapping. */
++    workspaceRoot?: string;
++    level: string | null;
++    scope: string | null;
++}
++
++async function readJson(file: string): Promise<unknown> {
++    return JSON.parse(await readFile(file, 'utf8')) as unknown;
++}
++
++async function workspaceC4Mapping(workspaceRoot: string | undefined): Promise<ResolvedC4Mapping> {
++    if (!workspaceRoot) return defaultC4Mapping();
++    const config = await readJson(path.join(workspaceRoot, '.calm-workspace', 'config.json')).catch(() => undefined) as
++        { c4?: { mapping?: unknown } } | undefined;
++    const reference = config?.c4?.mapping;
++    if (typeof reference !== 'string' || reference === '') return defaultC4Mapping();
++    if (/^https?:\/\//.test(reference)) throw new Error('The local C4 view reads the mapping from a file, not from a URL');
++    const load = (url: string) => {
++        if (/^https?:\/\//.test(url)) throw new Error(`The local C4 view may not fetch ${url}`);
++        return readJson(path.resolve(workspaceRoot, url));
++    };
++    return resolveC4Mapping(await load(reference), load);
++}
++
++/** The detailed architectures that the document links to, read from files next to it. */
++async function detailedArchitectures(architecture: C4ArchitectureInput, documentPath: string): Promise<Record<string, C4ArchitectureInput>> {
++    const base = path.dirname(documentPath);
++    const entries = await Promise.all((architecture.nodes ?? []).map(async (node) => {
++        const link = node.details?.['detailed-architecture'];
++        if (typeof link !== 'string' || /^[a-z]+:/i.test(link)) return undefined;
++        const child = await readJson(path.resolve(base, link)).catch(() => undefined);
++        return hasArchitectureShape(child) ? [node['unique-id'], child as C4ArchitectureInput] as const : undefined;
++    }));
++    return Object.fromEntries(entries.flatMap((entry) => (entry ? [entry] : [])));
++}
++
++/**
++ * The C4 lens of an open document, built in the extension host with no CALM Hub. It uses the same lens function as
++ * the C4 extension, so the local view and the Hub view draw the same diagram. Nothing is written or sent.
++ */
++export async function localC4Lens(request: LocalC4LensRequest): Promise<LensReply> {
++    let architecture: C4ArchitectureInput;
++    try {
++        architecture = JSON.parse(request.documentText) as C4ArchitectureInput;
++    } catch {
++        throw new Error('The document is not valid JSON');
++    }
++    if (!hasArchitectureShape(architecture)) {
++        throw new Error('The document is not a CALM architecture, or a node or relationship has no unique-id or type');
++    }
++    const [mapping, details] = await Promise.all([
++        workspaceC4Mapping(request.workspaceRoot),
++        detailedArchitectures(architecture, request.documentPath),
++    ]);
++    const expanded = withDetailedArchitectures(architecture, details);
++    const model = projectC4(expanded, mapping);
++    // Elements that come from a detailed architecture carry a prefixed id, so only the document's own ids are selectable.
++    const own = (list: { 'unique-id': string }[] = []) => list.map((item) => item['unique-id']);
++    const added = new Set([
++        ...own(expanded.nodes).slice(own(architecture.nodes).length),
++        ...own(expanded.relationships).slice(own(architecture.relationships).length),
++    ]);
++    const calmIds = new Set([...own(architecture.nodes), ...own(architecture.relationships)].filter((id) => !added.has(id)));
++    return c4LensReply(model, parseLensLevel(request.level), request.scope, { id: mapping['unique-id'] }, calmIds);
++}
+diff --git a/calm-plugins/vscode/src/extension/types/messages.ts b/calm-plugins/vscode/src/extension/types/messages.ts
+index 7786959274fc3d0edd58eb939e0a10f6f308e9b2..7eb6588853663151ef9aec36d657aeb7478eedd1 100644
+--- a/calm-plugins/vscode/src/extension/types/messages.ts
++++ b/calm-plugins/vscode/src/extension/types/messages.ts
+@@ -7,6 +7,7 @@
+ import type { LocalSchema } from '../../core/local-schema';
+ import type { ParsedRequirement } from '../services/requirement-parser';
+ import type { ControlBrowseGroup } from '../services/control-asset-service';
++import type { LensReply } from '../../../../../calm-hub-extensions/c4/src/lens';
+ 
+ export interface SolutionMetadata {
+     id?: string;
+@@ -103,7 +104,9 @@ export type ExtToWebviewMessage =
+     | { type: 'saveControlResult'; requestId: string; ok: true }
+     | { type: 'saveControlResult'; requestId: string; ok: false; error: string }
+     | { type: 'schemasResult'; requestId: string; patternSchema?: string; localSchemas: LocalSchema[] }
+-    | { type: 'canvasProblems'; problems: CanvasProblems | null };
++    | { type: 'canvasProblems'; problems: CanvasProblems | null }
++    | { type: 'localLensResult'; requestId: string; ok: true; reply: LensReply }
++    | { type: 'localLensResult'; requestId: string; ok: false; error: string };
+ 
+ export type WebviewToExtMessage =
+     | { type: 'ready' }
+@@ -116,6 +119,7 @@ export type WebviewToExtMessage =
+     | { type: 'saveStandardNode'; filename: string; content: string }
+     | { type: 'exportDiagram'; format: 'svg' | 'png'; data: string }
+     | { type: 'resolveDefinitionId'; nodeId: string; curie: string; hubId?: string; path?: string; variant?: string }
++    | { type: 'requestLocalLens'; requestId: string; level: string; scope: string | null }
+     | { type: 'requestImportSvg' }
+     | { type: 'requestExportBundle' }
+     | { type: 'requestImportBundle' }
+diff --git a/calm-plugins/vscode/src/extension/webview/canvas-panel.ts b/calm-plugins/vscode/src/extension/webview/canvas-panel.ts
+index a03f9b1804caa115f9846a848fb5819b564898ef..9f3328a1722bb53573e4cceec642db4052451400 100644
+--- a/calm-plugins/vscode/src/extension/webview/canvas-panel.ts
++++ b/calm-plugins/vscode/src/extension/webview/canvas-panel.ts
+@@ -25,6 +25,7 @@ import { resolveLocalPath, resolveSafeWritePath } from '../services/path-resolve
+ import { buildArchitecturePattern } from '../services/pattern-export';
+ import { loadPatternSchema } from '../services/pattern-schema';
+ import { loadLocalSchemas } from '../services/local-schemas';
++import { localC4Lens } from '../services/local-c4-lens';
+ import { resolveRequirement } from '../services/requirement-resolver';
+ import type { StandardControls, ValidationDiagnostics } from '../services/validation-diagnostics';
+ import type {
+@@ -369,6 +370,9 @@ export class CanvasPanel {
+             case 'requestExportPattern':
+                 void this.handleExportPattern(message.doc);
+                 break;
++            case 'requestLocalLens':
++                void this.handleLocalLens(message.requestId, message.level, message.scope);
++                break;
+             case 'requestImportSvg':
+                 void this.handleImportSvg();
+                 break;
+@@ -1127,6 +1131,27 @@ export class CanvasPanel {
+         }
+     }
+ 
++    /** Read-only: the lens is computed from the open document text and never written back. */
++    private async handleLocalLens(requestId: string, level: string, scope: string | null): Promise<void> {
++        const document = this.currentDocument;
++        if (!document) {
++            this.postMessage({ type: 'localLensResult', requestId, ok: false, error: 'No CALM document is open' });
++            return;
++        }
++        try {
++            const reply = await localC4Lens({
++                documentText: document.getText(),
++                documentPath: document.uri.fsPath,
++                workspaceRoot: vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath,
++                level,
++                scope,
++            });
++            this.postMessage({ type: 'localLensResult', requestId, ok: true, reply });
++        } catch (error) {
++            this.postMessage({ type: 'localLensResult', requestId, ok: false, error: (error as Error).message });
++        }
++    }
++
+     private async handleImportSvg(): Promise<void> {
+         this.log.appendLine('[CanvasPanel] handleImportSvg triggered');
+         if (!this.importService) {
+diff --git a/calm-plugins/vscode/src/webview/features/local-lens/LocalLensSurface.tsx b/calm-plugins/vscode/src/webview/features/local-lens/LocalLensSurface.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..d9632854a60a97a0f70d0368bf6bbe2ed642b593
+--- /dev/null
++++ b/calm-plugins/vscode/src/webview/features/local-lens/LocalLensSurface.tsx
+@@ -0,0 +1,151 @@
++import React, { useEffect, useMemo } from 'react';
++import dagre from '@dagrejs/dagre';
++import ReactFlow, { Background, Controls, type Edge, type Node } from 'reactflow';
++import 'reactflow/dist/style.css';
++import type { LensReply } from '../../../../../../calm-hub-extensions/c4/src/lens';
++import type { CanvasFeatureRuntime } from '../types';
++import { useLocalLensStore, type LocalLensResult } from './lens-store';
++
++const NODE_WIDTH = 220;
++const NODE_HEIGHT = 96;
++
++interface NodeData {
++    label: React.ReactNode;
++    link?: Record<string, string>;
++}
++
++function layout(reply: LensReply): { nodes: Node<NodeData>[]; edges: Edge[] } {
++    const graph = new dagre.graphlib.Graph();
++    graph.setGraph({ rankdir: 'TB', nodesep: 40, ranksep: 70 });
++    graph.setDefaultEdgeLabel(() => ({}));
++    for (const node of reply.graph.nodes) graph.setNode(node.id, { width: NODE_WIDTH, height: NODE_HEIGHT });
++    for (const edge of reply.graph.edges) graph.setEdge(edge.source, edge.target);
++    dagre.layout(graph);
++
++    const nodes = reply.graph.nodes.map((node): Node<NodeData> => {
++        const placed = graph.node(node.id) as { x: number; y: number };
++        return {
++            id: node.id,
++            position: { x: placed.x - NODE_WIDTH / 2, y: placed.y - NODE_HEIGHT / 2 },
++            data: {
++                link: node.link?.params,
++                label: (
++                    <div>
++                        <strong>{node.label}</strong>
++                        {node.metadata && <div style={{ opacity: 0.75 }}>{node.metadata}</div>}
++                        {node.description && <div>{node.description}</div>}
++                        {node.badges?.map((badge) => <div key={badge.text} style={{ color: badge.tone === 'warning' ? 'var(--vscode-editorWarning-foreground)' : undefined }}>{badge.text}</div>)}
++                    </div>
++                ),
++            },
++            selectable: false,
++            draggable: false,
++            style: { width: NODE_WIDTH, cursor: node.link ? 'pointer' : 'default', fontSize: 12 },
++        };
++    });
++    const edges = reply.graph.edges.map((edge): Edge => ({
++        id: edge.id,
++        source: edge.source,
++        target: edge.target,
++        label: [edge.label, edge.technology && `[${edge.technology}]`].filter(Boolean).join(' '),
++        style: { stroke: 'var(--vscode-editor-foreground)' },
++    }));
++    return { nodes, edges };
++}
++
++export function LocalLensSurface({ runtime }: { runtime: CanvasFeatureRuntime }) {
++    const state = useLocalLensStore();
++
++    useEffect(() => {
++        const onMessage = (event: MessageEvent) => {
++            const data = event.data as { type?: string } | undefined;
++            if (data?.type === 'localLensResult') useLocalLensStore.getState().receive(data as LocalLensResult);
++        };
++        window.addEventListener('message', onMessage);
++        return () => window.removeEventListener('message', onMessage);
++    }, []);
++
++    const graph = useMemo(() => (state.reply ? layout(state.reply) : undefined), [state.reply]);
++    if (!state.open) return null;
++
++    const { reply } = state;
++    const openLens = (level: string, scope: string | null) => state.openLens(runtime.postMessage, level, scope);
++    const segmented = reply?.controls.find((control) => control.type === 'segmented');
++    const select = reply?.controls.find((control) => control.type === 'select');
++
++    return (
++        <div role="dialog" aria-label="Local C4 lens" className="local-lens" style={overlayStyle}>
++            <div style={headerStyle}>
++                <strong>{reply?.title ?? 'C4 lens'}</strong>
++                <span style={{ opacity: 0.7 }}>Read only. The document is not changed.</span>
++                {segmented?.type === 'segmented' && segmented.items.map((item) => (
++                    <button key={item.value} className="fid-toolbar-btn" aria-pressed={state.level === item.value} onClick={() => openLens(item.value, null)}>
++                        {item.label}
++                    </button>
++                ))}
++                {select?.type === 'select' && (
++                    <label>
++                        {select.label}{' '}
++                        <select value={select.value} onChange={(event) => openLens(state.level, event.target.value)}>
++                            {select.items.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
++                        </select>
++                    </label>
++                )}
++                <button className="fid-toolbar-btn" onClick={state.close} style={{ marginLeft: 'auto' }}>Back to canvas</button>
++            </div>
++            {state.loading && <p style={{ padding: 12 }}>Drawing the local lens…</p>}
++            {state.error && <p role="alert" style={{ padding: 12, color: 'var(--vscode-editorError-foreground)' }}>{state.error}</p>}
++            {reply && graph && (
++                <div style={{ flex: 1, minHeight: 0 }}>
++                    <ReactFlow
++                        nodes={graph.nodes}
++                        edges={graph.edges}
++                        nodesConnectable={false}
++                        nodesDraggable={false}
++                        elementsSelectable={false}
++                        onNodeClick={(_, node) => {
++                            if (node.data.link) openLens(node.data.link.level ?? state.level, node.data.link.scope ?? null);
++                        }}
++                        fitView
++                    >
++                        <Background />
++                        <Controls showInteractive={false} />
++                    </ReactFlow>
++                </div>
++            )}
++            {reply && (
++                <div style={{ maxHeight: 180, overflow: 'auto', padding: 8, borderTop: '1px solid var(--vscode-panel-border)' }}>
++                    {reply.panels.flatMap((panel) => panel.blocks.map((block, index) => (
++                        block.type === 'alert'
++                            ? <p key={`${panel.title}-${index}`}>{block.text}</p>
++                            : (
++                                <table key={`${panel.title}-${index}`}>
++                                    <thead><tr>{block.columns.map((column) => <th key={column} style={{ textAlign: 'left' }}>{column}</th>)}</tr></thead>
++                                    <tbody>{block.rows.map((row, rowIndex) => <tr key={rowIndex}>{row.map((cell, cellIndex) => <td key={cellIndex}>{cell}</td>)}</tr>)}</tbody>
++                                </table>
++                            )
++                    )))}
++                </div>
++            )}
++        </div>
++    );
++}
++
++const overlayStyle: React.CSSProperties = {
++    position: 'fixed',
++    inset: 0,
++    zIndex: 50,
++    display: 'flex',
++    flexDirection: 'column',
++    background: 'var(--vscode-editor-background)',
++    color: 'var(--vscode-editor-foreground)',
++};
++
++const headerStyle: React.CSSProperties = {
++    display: 'flex',
++    flexWrap: 'wrap',
++    alignItems: 'center',
++    gap: 8,
++    padding: 8,
++    borderBottom: '1px solid var(--vscode-panel-border)',
++};
+diff --git a/calm-plugins/vscode/src/webview/features/local-lens/feature.ts b/calm-plugins/vscode/src/webview/features/local-lens/feature.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..7861a8672f104da675fa77e206cde090eca4596a
+--- /dev/null
++++ b/calm-plugins/vscode/src/webview/features/local-lens/feature.ts
+@@ -0,0 +1,18 @@
++import type { CanvasFeatureDefinition } from '../types';
++import { LocalLensSurface } from './LocalLensSurface';
++import { useLocalLensStore } from './lens-store';
++
++export const localLensFeature: CanvasFeatureDefinition = {
++    id: 'local-lens',
++    toolbarActions: [
++        {
++            id: 'openLocalC4Lens',
++            label: 'C4 view',
++            title: 'Show the C4 view of this architecture. Read only; the document is not changed.',
++            execute: (runtime) => useLocalLensStore.getState().openLens(runtime.postMessage),
++            group: 'view',
++            order: 10,
++        },
++    ],
++    surfaces: { overlay: LocalLensSurface },
++};
+diff --git a/calm-plugins/vscode/src/webview/features/local-lens/lens-store.test.ts b/calm-plugins/vscode/src/webview/features/local-lens/lens-store.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a223c86c69e12075b9bcb82edff43084a703d377
+--- /dev/null
++++ b/calm-plugins/vscode/src/webview/features/local-lens/lens-store.test.ts
+@@ -0,0 +1,59 @@
++import { describe, it, expect, beforeEach, vi } from 'vitest';
++import type { LensReply } from '../../../../../../calm-hub-extensions/c4/src/lens';
++import { useLocalLensStore } from './lens-store';
++
++const reply = { title: 'Context diagram', hubApi: 0, kind: 'graph' } as unknown as LensReply;
++
++describe('useLocalLensStore', () => {
++    beforeEach(() => {
++        useLocalLensStore.setState({ open: false, level: 'context', scope: null, requestId: null, loading: false, reply: null, error: null });
++    });
++
++    it('asks the host for the lens and waits for its reply', () => {
++        const post = vi.fn();
++
++        useLocalLensStore.getState().openLens(post, 'container', 'orders');
++
++        const sent = post.mock.calls[0][0];
++        expect(sent).toMatchObject({ type: 'requestLocalLens', level: 'container', scope: 'orders' });
++        expect(useLocalLensStore.getState()).toMatchObject({ open: true, loading: true, level: 'container', scope: 'orders' });
++    });
++
++    it('shows the reply of the request that it sent', () => {
++        const post = vi.fn();
++        useLocalLensStore.getState().openLens(post);
++        const { requestId } = post.mock.calls[0][0];
++
++        useLocalLensStore.getState().receive({ type: 'localLensResult', requestId, ok: true, reply });
++
++        expect(useLocalLensStore.getState()).toMatchObject({ reply, loading: false, error: null });
++    });
++
++    it('ignores a reply to an earlier request', () => {
++        const post = vi.fn();
++        useLocalLensStore.getState().openLens(post);
++        useLocalLensStore.getState().openLens(post, 'component');
++
++        useLocalLensStore.getState().receive({ type: 'localLensResult', requestId: post.mock.calls[0][0].requestId, ok: true, reply });
++
++        expect(useLocalLensStore.getState()).toMatchObject({ reply: null, loading: true });
++    });
++
++    it('shows the error of a failed request', () => {
++        const post = vi.fn();
++        useLocalLensStore.getState().openLens(post);
++        const { requestId } = post.mock.calls[0][0];
++
++        useLocalLensStore.getState().receive({ type: 'localLensResult', requestId, ok: false, error: 'The document is not valid JSON' });
++
++        expect(useLocalLensStore.getState()).toMatchObject({ reply: null, error: 'The document is not valid JSON', loading: false });
++    });
++
++    it('closes without changing the canvas', () => {
++        useLocalLensStore.setState({ open: true });
++
++        useLocalLensStore.getState().close();
++
++        expect(useLocalLensStore.getState().open).toBe(false);
++    });
++});
+diff --git a/calm-plugins/vscode/src/webview/features/local-lens/lens-store.ts b/calm-plugins/vscode/src/webview/features/local-lens/lens-store.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..06c00156fc37e0da9126c3dd2922b740ac8979f6
+--- /dev/null
++++ b/calm-plugins/vscode/src/webview/features/local-lens/lens-store.ts
+@@ -0,0 +1,41 @@
++import { create } from 'zustand';
++import type { LensReply } from '../../../../../../calm-hub-extensions/c4/src/lens';
++import type { ExtToWebviewMessage, WebviewToExtMessage } from '../../../extension/types/messages';
++
++export type LocalLensResult = Extract<ExtToWebviewMessage, { type: 'localLensResult' }>;
++
++export interface LocalLensState {
++    open: boolean;
++    level: string;
++    scope: string | null;
++    requestId: string | null;
++    loading: boolean;
++    reply: LensReply | null;
++    error: string | null;
++    openLens: (post: (message: WebviewToExtMessage) => void, level?: string, scope?: string | null) => void;
++    close: () => void;
++    receive: (message: LocalLensResult) => void;
++}
++
++let counter = 0;
++
++export const useLocalLensStore = create<LocalLensState>()((set, get) => ({
++    open: false,
++    level: 'context',
++    scope: null,
++    requestId: null,
++    loading: false,
++    reply: null,
++    error: null,
++    openLens: (post, level = 'context', scope = null) => {
++        const requestId = `local-lens-${++counter}`;
++        set({ open: true, level, scope, requestId, loading: true, error: null });
++        post({ type: 'requestLocalLens', requestId, level, scope });
++    },
++    close: () => set({ open: false, requestId: null, loading: false }),
++    receive: (message) => {
++        if (message.requestId !== get().requestId) return;
++        if (message.ok) set({ reply: message.reply, error: null, loading: false, requestId: null });
++        else set({ reply: null, error: message.error, loading: false, requestId: null });
++    },
++}));
+diff --git a/calm-plugins/vscode/src/webview/features/registry.test.ts b/calm-plugins/vscode/src/webview/features/registry.test.ts
+index 317044508b7863938ee4fe6ed3f0e8fe191d930d..512c8b58aeac226224c8d11bc35ae1420d3ade08 100644
+--- a/calm-plugins/vscode/src/webview/features/registry.test.ts
++++ b/calm-plugins/vscode/src/webview/features/registry.test.ts
+@@ -43,6 +43,7 @@ describe('canvas feature registry', () => {
+             'export-pattern',
+             'generate-spec',
+             'import-export',
++            'local-lens',
+             'patterns',
+             'standards-controls',
+         ]));
+diff --git a/docs/docs/extensions/c4.md b/docs/docs/extensions/c4.md
+index 35899591b296cf612fb81590d153d975951328c5..bb63848cce0ce8041a334ee8a761d09613bf1fc6 100644
+--- a/docs/docs/extensions/c4.md
++++ b/docs/docs/extensions/c4.md
+@@ -83,6 +83,13 @@ mapping, and the lens uses the default mapping of the standard.
+ The service has the default mapping of the standard, so an `extends` of it needs no fetch. Another
+ mapping that an `extends` names outside CALM Hub must be on an `https` host in `CALM_C4_MAPPING_HOSTS`.
+ 
++## In VS Code
++
++CALM Canvas shows the same C4 diagrams for the open document, with no CALM Hub. Choose **C4 view** in
++the canvas toolbar. The view is read only and does not send the document. It reads `c4.mapping` from
++`.calm-workspace/config.json` in the workspace folder, and the default mapping otherwise. See the
++[VS Code extension](https://github.com/finos/architecture-as-code/blob/main/calm-plugins/vscode/README.md#c4-view-of-an-open-document).
++
+ ## Settings
+ 
+ | | |

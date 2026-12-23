@@ -1,0 +1,940 @@
+diff --git a/.github/workflows/docker-publish-calm-hub-native.yml b/.github/workflows/docker-publish-calm-hub-native.yml
+index 2d4d8630564742d06892e412735c00e6bceb72c7..2e8f19e0c7119aecd4673a6a7f95f742dd218e0e 100644
+--- a/.github/workflows/docker-publish-calm-hub-native.yml
++++ b/.github/workflows/docker-publish-calm-hub-native.yml
+@@ -16,6 +16,7 @@ on:
+             - 'calm-models/**'
+             - 'calm-diagram/src/layout/**'
+             - 'calm-diagram/src/packs/**'
++            - 'calm-diagram/src/lens/**'
+             - 'calm-diagram/package.json'
+             - 'calm-diagram/tsup.config.ts'
+             - 'scripts/copy-calm-schemas.mjs'
+diff --git a/.github/workflows/docker-publish-calm-hub-readonly-native.yml b/.github/workflows/docker-publish-calm-hub-readonly-native.yml
+index 0176edc42fbff545f593ff441e1f1224ce07d045..971fa0f42852d1231cda73d9701a82dfec0a47f8 100644
+--- a/.github/workflows/docker-publish-calm-hub-readonly-native.yml
++++ b/.github/workflows/docker-publish-calm-hub-readonly-native.yml
+@@ -16,6 +16,7 @@ on:
+             - 'calm-models/**'
+             - 'calm-diagram/src/layout/**'
+             - 'calm-diagram/src/packs/**'
++            - 'calm-diagram/src/lens/**'
+             - 'calm-diagram/package.json'
+             - 'calm-diagram/tsup.config.ts'
+             - 'scripts/copy-calm-schemas.mjs'
+diff --git a/.github/workflows/docker-publish-calm-hub-readonly.yml b/.github/workflows/docker-publish-calm-hub-readonly.yml
+index 5fed1d02279b585f9b8ac86359bb656bb38a85a8..da4d6b8977f02028d66b3b65206835e2487f8a64 100644
+--- a/.github/workflows/docker-publish-calm-hub-readonly.yml
++++ b/.github/workflows/docker-publish-calm-hub-readonly.yml
+@@ -16,6 +16,7 @@ on:
+             - 'calm-models/**'
+             - 'calm-diagram/src/layout/**'
+             - 'calm-diagram/src/packs/**'
++            - 'calm-diagram/src/lens/**'
+             - 'calm-diagram/package.json'
+             - 'calm-diagram/tsup.config.ts'
+             - 'scripts/copy-calm-schemas.mjs'
+diff --git a/calm-diagram/README.md b/calm-diagram/README.md
+index 22152e4d4e2f2148557d8a4e2194e1d1d0a583d3..f1e21b60e0b903c7fcd48e5a4e112f1558b1c6eb 100644
+--- a/calm-diagram/README.md
++++ b/calm-diagram/README.md
+@@ -7,6 +7,7 @@ types their icons and colours. It has no UI framework and runs in Node or in a b
+ |---|---|
+ | `@finos/calm-diagram` | `renderELKDiagram(architecture, { theme, flow, containers })` |
+ | `@finos/calm-diagram/layout` | `layoutGraph(nodes, edges, options)`: the positions of the nodes and the routes of the edges, for any renderer |
++| `@finos/calm-diagram/lens` | The lens drawing that CALM Hub uses: `layoutLens(reply, notation, theme, elk)`, the notation styles and shape fitting, and the notation types. It has no UI framework, so a host draws the layout with its own components |
+ | `@finos/calm-diagram/packs` | `nodeTypeStyle(type)`: the icon, colour and label of a node type. `initAllPacks`, `getAllPacks`, `resolvePackNode` and the pack definitions |
+ 
+ The layout is the one that CALM Hub uses. With one top-level container or none, ELK lays out the
+diff --git a/calm-diagram/package.json b/calm-diagram/package.json
+index 6daca2a7361ba51b51e0b19cfeabd714aa998f3d..a3ec9fa196401da01ccb6ab13ea7af8096c1380f 100644
+--- a/calm-diagram/package.json
++++ b/calm-diagram/package.json
+@@ -33,6 +33,16 @@
+         "default": "./dist/layout.cjs"
+       }
+     },
++    "./lens": {
++      "import": {
++        "types": "./dist/lens.d.ts",
++        "default": "./dist/lens.js"
++      },
++      "require": {
++        "types": "./dist/lens.d.cts",
++        "default": "./dist/lens.cjs"
++      }
++    },
+     "./packs": {
+       "import": {
+         "types": "./dist/packs.d.ts",
+diff --git a/calm-hub-ui/src/extensions/lens/geometry.test.ts b/calm-diagram/src/lens/geometry.test.ts
+similarity index 96%
+rename from calm-hub-ui/src/extensions/lens/geometry.test.ts
+rename to calm-diagram/src/lens/geometry.test.ts
+index f95e7b04f67de6362da5713798c934517e66248f..4518358142c99694ea23575643310d59ed9d32d7 100644
+--- a/calm-hub-ui/src/extensions/lens/geometry.test.ts
++++ b/calm-diagram/src/lens/geometry.test.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, it } from 'vitest';
+-import type { Shape } from '../../model/lens.js';
++import type { Shape } from './notation.js';
+ import { fitShape, mapPath, placePart, placeSlot, wrap } from './geometry.js';
+ 
+ const box = (fields: Partial<Shape> = {}): Shape => ({
+@@ -67,6 +67,6 @@ describe('text', () => {
+         const fit = fitShape(box(), undefined, undefined, 100, 50);
+         const text = placeSlot({ x: 0, y: 0, width: 100, height: 18 }, fit, Array(10).fill('word').join(' '));
+         expect(text?.lines).toHaveLength(1);
+-        expect(text?.lines[0].text.endsWith('…')).toBe(true);
++        expect(text?.lines[0]?.text.endsWith('…')).toBe(true);
+     });
+ });
+diff --git a/calm-hub-ui/src/extensions/lens/geometry.ts b/calm-diagram/src/lens/geometry.ts
+similarity index 88%
+rename from calm-hub-ui/src/extensions/lens/geometry.ts
+rename to calm-diagram/src/lens/geometry.ts
+index beb566751d65a9838d35d308bdfa46d98ea8d67d..7c3e96d5feb8c2f67cb2cab9b3e2e302da780240 100644
+--- a/calm-hub-ui/src/extensions/lens/geometry.ts
++++ b/calm-diagram/src/lens/geometry.ts
+@@ -1,4 +1,4 @@
+-import type { LensNode, Part, Pin, Port, Shape, Slot } from '../../model/lens.js';
++import type { LensNode, Part, Pin, Port, Shape, Slot } from './notation.js';
+ 
+ export const FONT_SIZE = { small: 11, normal: 13, large: 16 } as const;
+ export const LINE_HEIGHT = 1.3;
+@@ -41,7 +41,7 @@ export function wrap(text: string, width: number, size: number, bold = false): s
+ export function clamp(lines: string[], max: number, width: number, size: number, bold = false): string[] {
+     if (lines.length <= max) return lines;
+     const kept = lines.slice(0, Math.max(1, max));
+-    const last = kept[kept.length - 1];
++    const last = kept[kept.length - 1] ?? '';
+     const perLine = Math.max(1, Math.floor(width / textWidth('x', size, bold)));
+     kept[kept.length - 1] = `${last.slice(0, Math.max(0, Math.min(last.length, perLine - 1)))}…`;
+     return kept;
+@@ -169,37 +169,37 @@ export function mapPath(data: string, x: (u: number) => number, y: (v: number) =
+     let cx = 0, cy = 0, startX = 0, startY = 0;
+     let at = 0;
+     while (at < tokens.length) {
+-        const letter = tokens[at++][1];
++        const letter = tokens[at++]?.[1];
+         if (!letter) continue;
+         const upper = letter.toUpperCase();
+         const relative = letter !== upper;
+-        const count = ARGS[upper];
++        const count = ARGS[upper] ?? 0;
+         if (count === 0) {
+             out.push('Z');
+             [cx, cy] = [startX, startY];
+             continue;
+         }
+         let first = true;
+-        while (at < tokens.length && tokens[at][2] !== undefined) {
++        while (at < tokens.length && tokens[at]?.[2] !== undefined) {
+             const n = tokens.slice(at, at + count).map((token) => Number(token[2]));
+             at += count;
+             const command = upper === 'M' && !first ? 'L' : upper;
+             const px = (value: number) => (relative ? cx + value : value);
+             const py = (value: number) => (relative ? cy + value : value);
+-            const point = (i: number) => [px(n[i]), py(n[i + 1])];
+-            const emit = (points: number[][]) => points.map(([u, v]) => `${round(x(u))} ${round(y(v))}`).join(' ');
+-            let end: number[];
++            const point = (i: number): [number, number] => [px(n[i] ?? 0), py(n[i + 1] ?? 0)];
++            const emit = (points: [number, number][]) => points.map(([u, v]) => `${round(x(u))} ${round(y(v))}`).join(' ');
++            let end: [number, number];
+             switch (command) {
+-                case 'H': end = [px(n[0]), cy]; out.push(`L${emit([end])}`); break;
+-                case 'V': end = [cx, py(n[0])]; out.push(`L${emit([end])}`); break;
++                case 'H': end = [px(n[0] ?? 0), cy]; out.push(`L${emit([end])}`); break;
++                case 'V': end = [cx, py(n[0] ?? 0)]; out.push(`L${emit([end])}`); break;
+                 case 'A':
+                     end = point(5);
+-                    out.push(`A${round(n[0] * sx)} ${round(n[1] * sy)} ${n[2]} ${n[3]} ${n[4]} ${emit([end])}`);
++                    out.push(`A${round((n[0] ?? 0) * sx)} ${round((n[1] ?? 0) * sy)} ${n[2]} ${n[3]} ${n[4]} ${emit([end])}`);
+                     break;
+                 default: {
+-                    const points = [];
++                    const points: [number, number][] = [];
+                     for (let i = 0; i < count; i += 2) points.push(point(i));
+-                    end = points[points.length - 1];
++                    end = points[points.length - 1] ?? [cx, cy];
+                     out.push(`${command}${emit(points)}`);
+                 }
+             }
+@@ -216,7 +216,7 @@ const round = (value: number) => Math.round(value * 100) / 100;
+ /** One part in node pixels, ready for an SVG element. */
+ export type PlacedPart =
+     | { kind: 'path'; d: string }
+-    | { kind: 'rect'; x: number; y: number; width: number; height: number; rx?: number; ry?: number }
++    | { kind: 'rect'; x: number; y: number; width: number; height: number; rx?: number | undefined; ry?: number | undefined }
+     | { kind: 'ellipse'; cx: number; cy: number; rx: number; ry: number }
+     | { kind: 'line'; x1: number; y1: number; x2: number; y2: number }
+     | { kind: 'polyline' | 'polygon'; points: string };
+@@ -282,16 +282,20 @@ export function placeSlot(slot: Slot, fit: Fitted, content: string | string[] |
+ 
+ /** The point halfway along a line, where an edge label goes when the layout did not place it. */
+ export function midpoint(points: { x: number; y: number }[]) {
+-    const lengths = points.slice(1).map((p, i) => Math.hypot(p.x - points[i].x, p.y - points[i].y));
+-    let half = lengths.reduce((sum, length) => sum + length, 0) / 2;
+-    for (let i = 0; i < lengths.length; i++) {
+-        if (half <= lengths[i] && lengths[i] > 0) {
+-            const t = half / lengths[i];
+-            return { x: points[i].x + (points[i + 1].x - points[i].x) * t, y: points[i].y + (points[i + 1].y - points[i].y) * t };
++    const first = points[0] ?? { x: 0, y: 0 };
++    const segments = points.slice(1).map((to, i) => {
++        const from = points[i] ?? first;
++        return { from, to, length: Math.hypot(to.x - from.x, to.y - from.y) };
++    });
++    let half = segments.reduce((sum, segment) => sum + segment.length, 0) / 2;
++    for (const { from, to, length } of segments) {
++        if (half <= length && length > 0) {
++            const t = half / length;
++            return { x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t };
+         }
+-        half -= lengths[i];
++        half -= length;
+     }
+-    return points[0];
++    return first;
+ }
+ 
+ /** A named port, in node pixels. */
+diff --git a/calm-diagram/src/lens/index.ts b/calm-diagram/src/lens/index.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ee0e007513721478c198c94ddaf33d345bcd553c
+--- /dev/null
++++ b/calm-diagram/src/lens/index.ts
+@@ -0,0 +1,6 @@
++// SPDX-License-Identifier: Apache-2.0
++
++export * from './notation.js';
++export * from './geometry.js';
++export * from './styles.js';
++export * from './layout.js';
+diff --git a/calm-hub-ui/src/extensions/lens/layout.ts b/calm-diagram/src/lens/layout.ts
+similarity index 96%
+rename from calm-hub-ui/src/extensions/lens/layout.ts
+rename to calm-diagram/src/lens/layout.ts
+index 55f9d0cb2cdb3311fb788a9533290b82b9688425..83084167f44742513a1846590cc0d5fb6e18ae9a 100644
+--- a/calm-hub-ui/src/extensions/lens/layout.ts
++++ b/calm-diagram/src/lens/layout.ts
+@@ -1,6 +1,5 @@
+ import type { ELK, ElkExtendedEdge, ElkNode } from 'elkjs/lib/elk-api.js';
+-import type { LensEdge, LensGroup, LensLayout, LensNode, LensReply, Port, Shape } from '../../model/lens.js';
+-import type { Theme } from '../../theme/useTheme.js';
++import type { LensDrawing, LensEdge, LensGroup, LensLayout, LensNode, LensTheme, Port, Shape } from './notation.js';
+ import { FONT_SIZE, LINE_HEIGHT, fitShape, midpoint, portPoint, textWidth, wrap, type Fitted } from './geometry.js';
+ import {
+     elementStyle, findShape, groupStyle, relationshipStyle,
+@@ -81,7 +80,7 @@ interface Prepared {
+     ports: Map<string, Port[]>;
+ }
+ 
+-function prepare(reply: LensReply, notation: ResolvedNotation, theme: Theme): Prepared {
++function prepare(reply: LensDrawing, notation: ResolvedNotation, theme: LensTheme): Prepared {
+     const { nodes, groups, edges } = reply.graph;
+     const parent = new Map(groups.map((group) => [group.id, group.parent]));
+     const depth = (id: string | undefined): number => (id === undefined ? 0 : 1 + depth(parent.get(id)));
+@@ -103,14 +102,14 @@ function prepare(reply: LensReply, notation: ResolvedNotation, theme: Theme): Pr
+  * Lays out a lens reply: ELK for the graph and each group, or the author's positions with the `fixed` layout. Each
+  * node takes the size of its shape, fitted to its text.
+  */
+-export async function layoutLens(reply: LensReply, notation: ResolvedNotation, theme: Theme, elk: () => Promise<ELK>): Promise<Layout> {
++export async function layoutLens(reply: LensDrawing, notation: ResolvedNotation, theme: LensTheme, elk: () => Promise<ELK>): Promise<Layout> {
+     const prepared = prepare(reply, notation, theme);
+     if (reply.layout?.algorithm === 'fixed') placeFixed(prepared);
+     else await placeWithElk(prepared, reply, await elk());
+     return finish(prepared);
+ }
+ 
+-async function placeWithElk(prepared: Prepared, reply: LensReply, elk: ELK) {
++async function placeWithElk(prepared: Prepared, reply: LensDrawing, elk: ELK) {
+     const { nodes, groups, edges, ports } = prepared;
+     // ELK sees index ids only, so an author's id cannot clash with a port id or an ELK option.
+     const elkId = new Map<string, string>();
+@@ -212,7 +211,7 @@ const SIDE: Record<Port['side'], string> = { top: 'NORTH', right: 'EAST', bottom
+ 
+ export class LayoutTimeout extends Error {
+     /** The ELK whose worker is still busy with the layout. */
+-    readonly elk?: ELK;
++    readonly elk?: ELK | undefined;
+ 
+     constructor(elk?: ELK) {
+         super(`The layout took longer than ${LAYOUT_TIME_LIMIT_MS / 1000} s.`);
+diff --git a/calm-diagram/src/lens/notation.ts b/calm-diagram/src/lens/notation.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..60cf82580d45279ba370191a0573518a7021a517
+--- /dev/null
++++ b/calm-diagram/src/lens/notation.ts
+@@ -0,0 +1,179 @@
++// SPDX-License-Identifier: Apache-2.0
++
++// The notation, as notation.schema.json describes it. Hub checks each notation at start-up.
++
++export type LensTheme = 'light' | 'dark';
++export type Tone = 'positive' | 'negative' | 'warning' | 'info' | 'neutral';
++
++export type Paint = 'background' | 'stroke' | 'color' | 'accent' | 'none' | string;
++export type Border = 'solid' | 'dashed' | 'dotted';
++export type Pin = 'top-left' | 'top' | 'top-right' | 'left' | 'center' | 'right' | 'bottom-left' | 'bottom' | 'bottom-right';
++export type ViewBox = [number, number, number, number];
++export type Point = [number, number];
++
++export interface Part {
++    path?: string;
++    rect?: { x: number; y: number; width: number; height: number; rx?: number; ry?: number };
++    circle?: { cx: number; cy: number; r: number };
++    ellipse?: { cx: number; cy: number; rx: number; ry: number };
++    line?: { x1: number; y1: number; x2: number; y2: number };
++    polyline?: Point[];
++    polygon?: Point[];
++    fill?: Paint;
++    stroke?: Paint;
++    strokeWidth?: number;
++    dash?: Border;
++    opacity?: number;
++    pin?: Pin;
++}
++
++export interface Slot {
++    x: number;
++    y: number;
++    width: number;
++    height: number;
++    kind?: 'text' | 'list';
++    align?: 'start' | 'center' | 'end';
++    valign?: 'top' | 'middle' | 'bottom';
++    weight?: 'normal' | 'bold';
++    size?: 'small' | 'normal' | 'large';
++    grow?: boolean;
++}
++
++export interface Port {
++    id: string;
++    side: 'top' | 'right' | 'bottom' | 'left';
++    offset?: number;
++}
++
++export interface Shape {
++    viewBox: ViewBox;
++    resize?: { mode: 'stretch' | 'aspect' | 'nine-slice'; insets?: [number, number, number, number] };
++    minSize?: [number, number];
++    parts: Part[];
++    slots?: Record<string, Slot>;
++    ports?: 'outline' | Port[];
++}
++
++export interface Marker {
++    viewBox: ViewBox;
++    parts: Part[];
++}
++
++interface Colours {
++    background?: string;
++    color?: string;
++    stroke?: string;
++    accent?: string;
++}
++
++export interface ElementStyle extends Colours {
++    tag: string;
++    shape?: string;
++    strokeWidth?: number;
++    border?: Border;
++    opacity?: number;
++    icon?: string;
++    metadata?: boolean;
++    description?: boolean;
++    label?: string;
++    dark?: Colours;
++}
++
++export type GroupStyle = Omit<ElementStyle, 'accent' | 'metadata' | 'description'>;
++
++export interface RelationshipStyle {
++    tag: string;
++    color?: string;
++    thickness?: number;
++    style?: Border;
++    routing?: 'direct' | 'curved' | 'orthogonal';
++    opacity?: number;
++    start?: string;
++    end?: string;
++    label?: string;
++    dark?: { color?: string };
++}
++
++export interface Notation {
++    shapes?: Record<string, Shape>;
++    markers?: Record<string, Marker>;
++    styles?: { elements?: ElementStyle[]; relationships?: RelationshipStyle[]; groups?: GroupStyle[] };
++}
++
++// The graph and layout of a lens reply, as lens.schema.json describes it.
++
++export interface LensLink {
++    params?: Record<string, string>;
++    /** Hub opens it only with a version. `element` and `extension` are as in a `HubTarget`. */
++    hub?: { namespace: string; type: string; id: string; version?: string; element?: string; extension?: string };
++    href?: string;
++}
++
++export interface LensBadge {
++    text: string;
++    tone?: Tone;
++}
++
++export interface LensPosition {
++    x: number;
++    y: number;
++}
++
++export interface LensNode {
++    id: string;
++    label: string;
++    metadata?: string;
++    description?: string;
++    fields?: Record<string, string>;
++    sections?: Record<string, string[]>;
++    tags?: string[];
++    badges?: LensBadge[];
++    group?: string;
++    calm?: string[];
++    link?: LensLink;
++    tooltip?: string;
++    position?: LensPosition;
++}
++
++export interface LensGroup {
++    id: string;
++    label?: string;
++    parent?: string;
++    tags?: string[];
++    calm?: string[];
++    layout?: LensLayout;
++    position?: LensPosition;
++}
++
++export interface LensEdge {
++    id: string;
++    source: string;
++    target: string;
++    sourcePort?: string;
++    targetPort?: string;
++    label?: string;
++    technology?: string;
++    startLabel?: string;
++    endLabel?: string;
++    tags?: string[];
++    calm?: string[];
++    tooltip?: string;
++}
++
++export interface LensLayout {
++    algorithm: 'layered' | 'tree' | 'radial' | 'force' | 'stress' | 'rectpacking' | 'box' | 'fixed';
++    direction?: 'down' | 'right' | 'up' | 'left';
++    spacing?: number;
++}
++
++export interface LensGraph {
++    groups: LensGroup[];
++    nodes: LensNode[];
++    edges: LensEdge[];
++}
++
++export interface LensDrawing {
++    layout?: LensLayout;
++    graph: LensGraph;
++}
+diff --git a/calm-hub-ui/src/extensions/lens/styles.ts b/calm-diagram/src/lens/styles.ts
+similarity index 89%
+rename from calm-hub-ui/src/extensions/lens/styles.ts
+rename to calm-diagram/src/lens/styles.ts
+index 633a6f6cf18d093684e28637d6396ed41f110abb..117dad91bad525fec82adae73ba72f900e5c8cc0 100644
+--- a/calm-hub-ui/src/extensions/lens/styles.ts
++++ b/calm-diagram/src/lens/styles.ts
+@@ -1,5 +1,4 @@
+-import type { Theme } from '../../theme/useTheme.js';
+-import type { Border, ElementStyle, GroupStyle, Marker, Notation, RelationshipStyle, Shape } from '../../model/lens.js';
++import type { Border, ElementStyle, GroupStyle, LensTheme, Marker, Notation, RelationshipStyle, Shape } from './notation.js';
+ 
+ /** A notation, with Hub's core notation behind it. A short name is the notation's own first, then core. */
+ export interface ResolvedNotation {
+@@ -19,12 +18,12 @@ export const findMarker = (notation: ResolvedNotation, reference: string): Marke
+     resolve(notation.own.markers, notation.core.markers, reference);
+ 
+ /** Hex colours, so that Hub can derive a stroke and check contrast. */
+-export const CANVAS: Record<Theme, { background: string; text: string; muted: string }> = {
++export const CANVAS: Record<LensTheme, { background: string; text: string; muted: string }> = {
+     light: { background: '#ffffff', text: '#1e293b', muted: '#64748b' },
+     dark: { background: '#0f172a', text: '#e2e8f0', muted: '#94a3b8' },
+ };
+ 
+-const NEUTRAL: Record<Theme, { background: string; color: string; stroke: string }> = {
++const NEUTRAL: Record<LensTheme, { background: string; color: string; stroke: string }> = {
+     light: { background: '#f8fafc', color: '#1e293b', stroke: '#94a3b8' },
+     dark: { background: '#1e293b', color: '#f1f5f9', stroke: '#64748b' },
+ };
+@@ -38,20 +37,20 @@ export interface ComputedElementStyle {
+     strokeWidth: number;
+     border: Border;
+     opacity: number;
+-    icon?: string;
++    icon?: string | undefined;
+     metadata: boolean;
+     description: boolean;
+ }
+ 
+ export interface ComputedGroupStyle {
+-    shape?: string;
+-    background?: string;
++    shape?: string | undefined;
++    background?: string | undefined;
+     color: string;
+     stroke: string;
+     strokeWidth: number;
+     border: Border;
+     opacity: number;
+-    icon?: string;
++    icon?: string | undefined;
+ }
+ 
+ export interface ComputedRelationshipStyle {
+@@ -60,12 +59,12 @@ export interface ComputedRelationshipStyle {
+     style: Border;
+     routing: 'direct' | 'curved' | 'orthogonal';
+     opacity: number;
+-    start?: string;
+-    end?: string;
++    start?: string | undefined;
++    end?: string | undefined;
+ }
+ 
+ /** As in Structurizr: the styles apply in the order of the notation, and a later style overrides what it sets. */
+-function cascade<S extends { tag: string; dark?: object }>(styles: S[] | undefined, tags: readonly string[], theme: Theme): Partial<S> {
++function cascade<S extends { tag: string; dark?: object }>(styles: S[] | undefined, tags: readonly string[], theme: LensTheme): Partial<S> {
+     const result: Partial<S> = {};
+     for (const style of styles ?? []) {
+         if (!tags.includes(style.tag)) continue;
+@@ -77,7 +76,7 @@ function cascade<S extends { tag: string; dark?: object }>(styles: S[] | undefin
+     return result;
+ }
+ 
+-export function elementStyle(notation: ResolvedNotation, tags: readonly string[], theme: Theme): ComputedElementStyle {
++export function elementStyle(notation: ResolvedNotation, tags: readonly string[], theme: LensTheme): ComputedElementStyle {
+     const style = cascade<ElementStyle>(notation.own.styles?.elements, tags, theme);
+     const neutral = NEUTRAL[theme];
+     const background = style.background ?? neutral.background;
+@@ -96,7 +95,7 @@ export function elementStyle(notation: ResolvedNotation, tags: readonly string[]
+     };
+ }
+ 
+-export function groupStyle(notation: ResolvedNotation, tags: readonly string[], theme: Theme): ComputedGroupStyle {
++export function groupStyle(notation: ResolvedNotation, tags: readonly string[], theme: LensTheme): ComputedGroupStyle {
+     const style = cascade<GroupStyle>(notation.own.styles?.groups, tags, theme);
+     const canvas = CANVAS[theme];
+     return {
+@@ -111,7 +110,7 @@ export function groupStyle(notation: ResolvedNotation, tags: readonly string[],
+     };
+ }
+ 
+-export function relationshipStyle(notation: ResolvedNotation, tags: readonly string[], theme: Theme): ComputedRelationshipStyle {
++export function relationshipStyle(notation: ResolvedNotation, tags: readonly string[], theme: LensTheme): ComputedRelationshipStyle {
+     const style = cascade<RelationshipStyle>(notation.own.styles?.relationships, tags, theme);
+     const marker = (reference: string | undefined) => (reference !== undefined && findMarker(notation, reference) ? reference : undefined);
+     return {
+@@ -159,12 +158,12 @@ function luminance(hex: string): number {
+     const [r, g, b] = rgb(hex).map((value) => {
+         const channel = value / 255;
+         return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+-    });
++    }) as [number, number, number];
+     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+ }
+ 
+ export function contrast(a: string, b: string): number {
+-    const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
++    const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
+     return (light + 0.05) / (dark + 0.05);
+ }
+ 
+diff --git a/calm-diagram/tsup.config.ts b/calm-diagram/tsup.config.ts
+index a89e178bd76747104df93558d3648d659983c7a6..193a1d36452774b8db3d1ddc16cf36093a7b85d4 100644
+--- a/calm-diagram/tsup.config.ts
++++ b/calm-diagram/tsup.config.ts
+@@ -5,6 +5,7 @@ export default defineConfig({
+     index: 'src/index.ts',
+     packs: 'src/packs/index.ts',
+     layout: 'src/layout/index.ts',
++    lens: 'src/lens/index.ts',
+   },
+   format: ['esm', 'cjs'],
+   // tsup 8 adds baseUrl to the declaration build, which TypeScript 6 deprecates.
+diff --git a/calm-hub-ui/AGENTS.md b/calm-hub-ui/AGENTS.md
+index 031d1b1863294aa44de3e319b251a66d60cd9631..5b72521a5aa7206cc376623fc9cd7d2c4768e2c1 100644
+--- a/calm-hub-ui/AGENTS.md
++++ b/calm-hub-ui/AGENTS.md
+@@ -284,6 +284,9 @@ registry loads, or if it fails, it lists only Hub's lenses, and `DiagramSection`
+ registry loads. The backend refuses a lens id that two extensions declare, or `calm` or `json`. Do not add a
+ lens drawing for one extension: extension code must not run in Hub's origin (ADR 0013).
+ 
++The lens layout, the notation styles and the shape fitting come from `@finos/calm-diagram/lens`, so another host can
++draw a lens. The React canvas, the overlays and the reply parsing stay in `src/extensions/lens/`.
++
+ The URL is `?lens=<id>` plus the lens's own `searchParams`, with no `tab`. An unknown or hidden lens falls back to
+ `calm`. A version change keeps the lens and its parameters (`diagramTabQuery`). A lens change keeps the other query
+ parameters, such as `node`, and Hub keeps the selection when only the lens or its parameters change
+diff --git a/calm-hub-ui/src/extensions/lens/DiagramLensView.tsx b/calm-hub-ui/src/extensions/lens/DiagramLensView.tsx
+index ae76232ec6eb987f45668c2e4bed0a840ce2b69b..5f038dea373454b8555434fe6dc12623784d6658 100644
+--- a/calm-hub-ui/src/extensions/lens/DiagramLensView.tsx
++++ b/calm-hub-ui/src/extensions/lens/DiagramLensView.tsx
+@@ -16,12 +16,12 @@ import { destinationLocation, safeHref } from '../../navigation/destinations.js'
+ import { linkState, ReturnPointContext } from '../../navigation/returnPoints.js';
+ import { BlockRenderer } from '../blocks/BlockRenderer.js';
+ import { resetElk, sharedElk } from '../../utils/elk.js';
+-import { LayoutTimeout, layoutLens, type Layout } from './layout.js';
++
+ import { LensCanvas } from './LensCanvas.js';
+ import { LensKey } from './LensKey.js';
+ import { LensToolbar } from './LensToolbar.js';
+ import { isParamsLinkAllowed, lensParams, parseLensReply } from './reply.js';
+-import { keyEntries, type ResolvedNotation } from './styles.js';
++import { keyEntries, LayoutTimeout, layoutLens, type Layout, type ResolvedNotation } from '@finos/calm-diagram/lens';
+ import { viewKey as viewKeyOf, viewTitle as viewTitleOf } from '../../visualizer/overlay/overlayEngine.js';
+ 
+ export interface DiagramLensViewProps {
+diff --git a/calm-hub-ui/src/extensions/lens/LensCanvas.tsx b/calm-hub-ui/src/extensions/lens/LensCanvas.tsx
+index 9d7c6e6ee53ef24d1355a121f84e7bd343282ab3..f85f8081be1ce74c851a3d4d847f41ff4b41e8f7 100644
+--- a/calm-hub-ui/src/extensions/lens/LensCanvas.tsx
++++ b/calm-hub-ui/src/extensions/lens/LensCanvas.tsx
+@@ -7,12 +7,13 @@ import { overlayOutline } from '../../visualizer/components/reactflow/overlay/ov
+ import type { Theme } from '../../theme/useTheme.js';
+ import { useSvgZoomPan } from '../../hub/components/flow-sequence-diagram/useSvgZoomPan.js';
+ import { ZoomControls } from '../../hub/components/flow-sequence-diagram/ZoomControls.js';
+-import { FONT_SIZE, LINE_HEIGHT, fitShape, midpoint } from './geometry.js';
+-import type { Layout, PlacedEdge } from './layout.js';
+ import { GroupShape, NodeShape, ShapeParts } from './LensShape.js';
+ import { LensOverlayBadges } from './LensOverlayBadges.js';
+ import { LENS_BADGE_HEIGHT, lensOverlayKey, placeBadges } from './overlays.js';
+-import { CANVAS, DASH, findMarker, findShape, type ResolvedNotation } from './styles.js';
++import {
++    CANVAS, DASH, FONT_SIZE, LINE_HEIGHT, findMarker, findShape, fitShape, midpoint,
++    type Layout, type PlacedEdge, type ResolvedNotation,
++} from '@finos/calm-diagram/lens';
+ 
+ interface LensCanvasProps {
+     layout: Layout;
+diff --git a/calm-hub-ui/src/extensions/lens/LensKey.tsx b/calm-hub-ui/src/extensions/lens/LensKey.tsx
+index 9ee11fee8fe0cdf254acd7520aab7d322469956b..f64dadf2892c99d67d072d063d847f09f88f9130 100644
+--- a/calm-hub-ui/src/extensions/lens/LensKey.tsx
++++ b/calm-hub-ui/src/extensions/lens/LensKey.tsx
+@@ -1,7 +1,8 @@
+ import type { Theme } from '../../theme/useTheme.js';
+-import { fitShape } from './geometry.js';
+ import { ShapeParts } from './LensShape.js';
+-import { CANVAS, DASH, elementStyle, findMarker, findShape, relationshipStyle, type KeyEntry, type ResolvedNotation } from './styles.js';
++import {
++    CANVAS, DASH, elementStyle, findMarker, findShape, fitShape, relationshipStyle, type KeyEntry, type ResolvedNotation,
++} from '@finos/calm-diagram/lens';
+ 
+ interface LensKeyProps {
+     entries: KeyEntry[];
+diff --git a/calm-hub-ui/src/extensions/lens/LensShape.tsx b/calm-hub-ui/src/extensions/lens/LensShape.tsx
+index 326e038ed4850322ef10415685808e37e8db9e77..529bda807713648fad3054fb8386056ca88ba86f 100644
+--- a/calm-hub-ui/src/extensions/lens/LensShape.tsx
++++ b/calm-hub-ui/src/extensions/lens/LensShape.tsx
+@@ -1,7 +1,9 @@
+ import type { LensBadge, LensNode, Paint, Part, Shape } from '../../model/lens.js';
+ import type { Tone } from '../../model/extensions.js';
+-import { FONT_SIZE, placePart, placeSlot, slotText, textWidth, type Fitted, type PlacedText } from './geometry.js';
+-import { DASH, type ComputedElementStyle, type ComputedGroupStyle } from './styles.js';
++import {
++    DASH, FONT_SIZE, placePart, placeSlot, slotText, textWidth,
++    type ComputedElementStyle, type ComputedGroupStyle, type Fitted, type PlacedText,
++} from '@finos/calm-diagram/lens';
+ 
+ type Colours = Pick<ComputedElementStyle, 'background' | 'color' | 'stroke'> & { accent?: string };
+ 
+diff --git a/calm-hub-ui/src/extensions/lens/layout.test.ts b/calm-hub-ui/src/extensions/lens/layout.test.ts
+index 532eacb2823e34fc5a06cc0199dcc223bf43eb90..a15391647fa9a241316850b5d78356af5d2fffae 100644
+--- a/calm-hub-ui/src/extensions/lens/layout.test.ts
++++ b/calm-hub-ui/src/extensions/lens/layout.test.ts
+@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
+ import type { LensReply, Notation } from '../../model/lens.js';
+ import core from '../../../../calm-hub/src/main/resources/META-INF/calm-extensions/notations/core.json' with { type: 'json' };
+ import { sharedElk } from '../../utils/elk.js';
+-import { GROUP_PADDING, layoutLens, type Layout } from './layout.js';
++import { GROUP_PADDING, layoutLens, type Layout } from '@finos/calm-diagram/lens';
+ 
+ const notation = { own: {}, core: core as Notation };
+ const reply = (graph: Partial<LensReply['graph']>, fields: Partial<LensReply> = {}): LensReply => ({
+diff --git a/calm-hub-ui/src/extensions/lens/overlays.ts b/calm-hub-ui/src/extensions/lens/overlays.ts
+index 9412fcc5e7463474219015fc7675aff8affb8855..ac111d2d934e85d21f88638f73b8bdea17cac71b 100644
+--- a/calm-hub-ui/src/extensions/lens/overlays.ts
++++ b/calm-hub-ui/src/extensions/lens/overlays.ts
+@@ -2,7 +2,7 @@ import type { Decorator, DecoratorView, ElementOverlay, OverlayEntry, ViewOverla
+ import type { ShownOverlay } from '../../visualizer/context/DecoratorOverlayContext.js';
+ import { OVERLAY_STATUSES, containersOfContainment, hasOverlay, overlayByElement, statusText } from '../../visualizer/overlay/overlayEngine.js';
+ import { OVERLAY_STYLES } from '../../visualizer/components/reactflow/overlay/overlayStyle.js';
+-import { textWidth } from './geometry.js';
++import { textWidth } from '@finos/calm-diagram/lens';
+ import type { LensReply } from '../../model/lens.js';
+ 
+ /** The key of a lens element in a lens overlay. Nodes, groups and edges have separate id spaces. */
+diff --git a/calm-hub-ui/src/extensions/lens/styles.test.ts b/calm-hub-ui/src/extensions/lens/styles.test.ts
+index 8d8306615fb3b25c7e699698699a873276147914..4ab52195cf4c4a2f92ef9abb8e6ace3c6cb0c8d3 100644
+--- a/calm-hub-ui/src/extensions/lens/styles.test.ts
++++ b/calm-hub-ui/src/extensions/lens/styles.test.ts
+@@ -1,7 +1,7 @@
+ import { describe, expect, it } from 'vitest';
+ import type { Notation } from '../../model/lens.js';
+ import core from '../../../../calm-hub/src/main/resources/META-INF/calm-extensions/notations/core.json' with { type: 'json' };
+-import { elementStyle, readable, relationshipStyle, type ResolvedNotation } from './styles.js';
++import { elementStyle, readable, relationshipStyle, type ResolvedNotation } from '@finos/calm-diagram/lens';
+ 
+ const notation = (own: Notation): ResolvedNotation => ({ own, core: core as Notation });
+ const square = { viewBox: [0, 0, 10, 10] as [number, number, number, number], parts: [{ rect: { x: 0, y: 0, width: 10, height: 10 } }] };
+diff --git a/calm-hub-ui/src/model/extensions.ts b/calm-hub-ui/src/model/extensions.ts
+index 369518e9621df812fc1f4241403bbedda4296844..4fe127761d974e8cab74803ce28e4f4abc3e15f6 100644
+--- a/calm-hub-ui/src/model/extensions.ts
++++ b/calm-hub-ui/src/model/extensions.ts
+@@ -1,4 +1,5 @@
+ import type { DiagramLensContribution } from './lens.js';
++import type { Tone } from '@finos/calm-diagram/lens';
+ 
+ export interface ExtensionContribution {
+     id: string;
+@@ -161,7 +162,7 @@ export type ExtensionContext = {
+     selectedElement?: string;
+ };
+ 
+-export type Tone = 'positive' | 'negative' | 'warning' | 'info' | 'neutral';
++export type { Tone };
+ 
+ /** One version of a Hub resource, and optionally the CALM `unique-id` of a node or relationship in it. */
+ export interface ResourceTarget {
+diff --git a/calm-hub-ui/src/model/lens.ts b/calm-hub-ui/src/model/lens.ts
+index 1b45be56bad88de216d17790dec7ae916ef00bc1..a0f0285478b828df354cd34afd3f61ad483b7582 100644
+--- a/calm-hub-ui/src/model/lens.ts
++++ b/calm-hub-ui/src/model/lens.ts
+@@ -1,4 +1,10 @@
+-import type { ExtensionContribution, ScreenBlock, Tone } from './extensions.js';
++import type { LensDrawing } from '@finos/calm-diagram/lens';
++import type { ExtensionContribution, ScreenBlock } from './extensions.js';
++
++export type {
++    Border, ElementStyle, GroupStyle, LensBadge, LensEdge, LensGroup, LensLayout, LensLink, LensNode, LensPosition, Marker,
++    Notation, Paint, Part, Pin, Point, Port, RelationshipStyle, Shape, Slot, ViewBox,
++} from '@finos/calm-diagram/lens';
+ 
+ /** A `diagram-lens` contribution in the registry. Hub leaves the notation out and serves it when the lens opens. */
+ export interface DiagramLensContribution extends ExtensionContribution {
+@@ -14,170 +20,8 @@ export interface LensParam {
+     default?: string;
+ }
+ 
+-// The notation, as notation.schema.json describes it. Hub checks each notation at start-up.
+-
+-export type Paint = 'background' | 'stroke' | 'color' | 'accent' | 'none' | string;
+-export type Border = 'solid' | 'dashed' | 'dotted';
+-export type Pin = 'top-left' | 'top' | 'top-right' | 'left' | 'center' | 'right' | 'bottom-left' | 'bottom' | 'bottom-right';
+-export type ViewBox = [number, number, number, number];
+-export type Point = [number, number];
+-
+-export interface Part {
+-    path?: string;
+-    rect?: { x: number; y: number; width: number; height: number; rx?: number; ry?: number };
+-    circle?: { cx: number; cy: number; r: number };
+-    ellipse?: { cx: number; cy: number; rx: number; ry: number };
+-    line?: { x1: number; y1: number; x2: number; y2: number };
+-    polyline?: Point[];
+-    polygon?: Point[];
+-    fill?: Paint;
+-    stroke?: Paint;
+-    strokeWidth?: number;
+-    dash?: Border;
+-    opacity?: number;
+-    pin?: Pin;
+-}
+-
+-export interface Slot {
+-    x: number;
+-    y: number;
+-    width: number;
+-    height: number;
+-    kind?: 'text' | 'list';
+-    align?: 'start' | 'center' | 'end';
+-    valign?: 'top' | 'middle' | 'bottom';
+-    weight?: 'normal' | 'bold';
+-    size?: 'small' | 'normal' | 'large';
+-    grow?: boolean;
+-}
+-
+-export interface Port {
+-    id: string;
+-    side: 'top' | 'right' | 'bottom' | 'left';
+-    offset?: number;
+-}
+-
+-export interface Shape {
+-    viewBox: ViewBox;
+-    resize?: { mode: 'stretch' | 'aspect' | 'nine-slice'; insets?: [number, number, number, number] };
+-    minSize?: [number, number];
+-    parts: Part[];
+-    slots?: Record<string, Slot>;
+-    ports?: 'outline' | Port[];
+-}
+-
+-export interface Marker {
+-    viewBox: ViewBox;
+-    parts: Part[];
+-}
+-
+-interface Colours {
+-    background?: string;
+-    color?: string;
+-    stroke?: string;
+-    accent?: string;
+-}
+-
+-export interface ElementStyle extends Colours {
+-    tag: string;
+-    shape?: string;
+-    strokeWidth?: number;
+-    border?: Border;
+-    opacity?: number;
+-    icon?: string;
+-    metadata?: boolean;
+-    description?: boolean;
+-    label?: string;
+-    dark?: Colours;
+-}
+-
+-export type GroupStyle = Omit<ElementStyle, 'accent' | 'metadata' | 'description'>;
+-
+-export interface RelationshipStyle {
+-    tag: string;
+-    color?: string;
+-    thickness?: number;
+-    style?: Border;
+-    routing?: 'direct' | 'curved' | 'orthogonal';
+-    opacity?: number;
+-    start?: string;
+-    end?: string;
+-    label?: string;
+-    dark?: { color?: string };
+-}
+-
+-export interface Notation {
+-    shapes?: Record<string, Shape>;
+-    markers?: Record<string, Marker>;
+-    styles?: { elements?: ElementStyle[]; relationships?: RelationshipStyle[]; groups?: GroupStyle[] };
+-}
+-
+ // The reply of a lens route, as lens.schema.json describes it.
+ 
+-export interface LensLink {
+-    params?: Record<string, string>;
+-    /** Hub opens it only with a version. `element` and `extension` are as in a `HubTarget`. */
+-    hub?: { namespace: string; type: string; id: string; version?: string; element?: string; extension?: string };
+-    href?: string;
+-}
+-
+-export interface LensBadge {
+-    text: string;
+-    tone?: Tone;
+-}
+-
+-export interface LensPosition {
+-    x: number;
+-    y: number;
+-}
+-
+-export interface LensNode {
+-    id: string;
+-    label: string;
+-    metadata?: string;
+-    description?: string;
+-    fields?: Record<string, string>;
+-    sections?: Record<string, string[]>;
+-    tags?: string[];
+-    badges?: LensBadge[];
+-    group?: string;
+-    calm?: string[];
+-    link?: LensLink;
+-    tooltip?: string;
+-    position?: LensPosition;
+-}
+-
+-export interface LensGroup {
+-    id: string;
+-    label?: string;
+-    parent?: string;
+-    tags?: string[];
+-    calm?: string[];
+-    layout?: LensLayout;
+-    position?: LensPosition;
+-}
+-
+-export interface LensEdge {
+-    id: string;
+-    source: string;
+-    target: string;
+-    sourcePort?: string;
+-    targetPort?: string;
+-    label?: string;
+-    technology?: string;
+-    startLabel?: string;
+-    endLabel?: string;
+-    tags?: string[];
+-    calm?: string[];
+-    tooltip?: string;
+-}
+-
+-export interface LensLayout {
+-    algorithm: 'layered' | 'tree' | 'radial' | 'force' | 'stress' | 'rectpacking' | 'box' | 'fixed';
+-    direction?: 'down' | 'right' | 'up' | 'left';
+-    spacing?: number;
+-}
+-
+ export interface LensControl {
+     type: 'segmented' | 'select' | 'breadcrumb';
+     param: string;
+@@ -187,12 +31,10 @@ export interface LensControl {
+     items: { value: string; label: string }[];
+ }
+ 
+-export interface LensReply {
++export interface LensReply extends LensDrawing {
+     hubApi: number;
+     kind: 'graph';
+     title?: string;
+-    layout?: LensLayout;
+-    graph: { groups: LensGroup[]; nodes: LensNode[]; edges: LensEdge[] };
+     controls: LensControl[];
+     panels: { title: string; blocks: ScreenBlock[] }[];
+ }
+diff --git a/calm-hub/AGENTS.md b/calm-hub/AGENTS.md
+index 961875af37db1a35358301471d022bd68a99766b..b6e0562390c3656e53840e57927c02f59375cc5b 100644
+--- a/calm-hub/AGENTS.md
++++ b/calm-hub/AGENTS.md
+@@ -426,7 +426,7 @@ Each workflow pushes different tags for a merge and for a release:
+ 
+ | Run | Tags |
+ |:----|:-----|
+-| Push to `main` (path filter: `calm-hub/**` excl. `calm-hub/ec2/**`, `calm-hub-ui/**`, `calm-models/**`, `calm-diagram/src/layout/**`, `calm-diagram/src/packs/**`, `calm-diagram/package.json`, `calm-diagram/tsup.config.ts`, `package.json`, `package-lock.json`, `scripts/copy-calm-schemas.mjs`), or `workflow_dispatch` from `main` | `main<suffix>`, `sha-<short><suffix>` |
++| Push to `main` (path filter: `calm-hub/**` excl. `calm-hub/ec2/**`, `calm-hub-ui/**`, `calm-models/**`, `calm-diagram/src/layout/**`, `calm-diagram/src/packs/**`, `calm-diagram/src/lens/**`, `calm-diagram/package.json`, `calm-diagram/tsup.config.ts`, `package.json`, `package-lock.json`, `scripts/copy-calm-schemas.mjs`), or `workflow_dispatch` from `main` | `main<suffix>`, `sha-<short><suffix>` |
+ | `workflow_call` from `automated-release-calm-hub.yml` | `<version><suffix>`, `<major.minor><suffix>`, `latest<suffix>` |
+ 
+ A version tag is pushed once. `scripts/check-calm-hub-release.sh` fails the release if the tag is
+diff --git a/calm-hub/release.config.mjs b/calm-hub/release.config.mjs
+index 8454b03711c8afb3de68f4ca2ac14a990aab64ad..df840adfbb80e1cc6bfecc7d6a723e3fdd23f416 100644
+--- a/calm-hub/release.config.mjs
++++ b/calm-hub/release.config.mjs
+@@ -15,6 +15,7 @@ export default releaseConfig({
+         ':(top)calm-models',
+         ':(top)calm-diagram/src/layout',
+         ':(top)calm-diagram/src/packs',
++        ':(top)calm-diagram/src/lens',
+         ':(top)calm-diagram/package.json',
+         ':(top)calm-diagram/tsup.config.ts',
+         ':(top)scripts/copy-calm-schemas.mjs',

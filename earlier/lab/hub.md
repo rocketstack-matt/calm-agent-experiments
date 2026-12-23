@@ -1,0 +1,3 @@
+Fix `calm hub pull` for mapped resources when the user omits `--ver`. It gets a 404 because this Hub exposes a versions list and reads by version, but no versionless read. Fetch the latest document instead. Preserve the existing public client API and explicit reads.
+
+Implement just this part of the change in `shared/src/hub/calm-hub-client.ts`. Update `shared/src/hub/calm-hub-client.spec.ts` with focused tests. Leave other files alone. Run `../node_modules/.bin/vitest run shared/src/hub/calm-hub-client.spec.ts --coverage.enabled=false` from this snapshot. Only dependencies for this focused run are installed.

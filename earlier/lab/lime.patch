@@ -1,0 +1,244 @@
+diff --git a/calm-models/src/diff/diff-types.ts b/calm-models/src/diff/diff-types.ts
+index 0bbd26e..5345103 100644
+--- a/calm-models/src/diff/diff-types.ts
++++ b/calm-models/src/diff/diff-types.ts
+@@ -1,6 +1,7 @@
+ import type {
+     CalmControlDetailSchema,
+     CalmControlsSchema,
++    CalmFlowSchema,
+     CalmNodeSchema,
+     CalmRelationshipSchema,
+ } from '../types/index.js';
+@@ -15,6 +16,11 @@ export interface RelationshipChange {
+     updated: CalmRelationshipSchema;
+ }
+ 
++export interface FlowChange {
++    original: CalmFlowSchema;
++    updated: CalmFlowSchema;
++}
++
+ export interface RenameMapping {
+     oldId: string;
+     newId: string;
+@@ -28,7 +34,7 @@ export interface RelationshipRenameMapping {
+ }
+ 
+ /**
+- * Items that were skipped because they lacked a `unique-id`.
++ * Items missing a `unique-id`, or flows whose ID is repeated in either architecture.
+  * Surfaced so consumers can flag invalid input rather than silently
+  * dropping it from the diff (which would otherwise produce a false
+  * "no changes" result).
+@@ -36,6 +42,7 @@ export interface RelationshipRenameMapping {
+ export interface InvalidDiffItems {
+     nodes: unknown[];
+     relationships: unknown[];
++    flows?: unknown[];
+ }
+ 
+ /**
+@@ -96,6 +103,14 @@ export interface NodesAndRelationshipsDiffResult {
+     undiffableItems?: UndiffableDiffItems;
+ }
+ 
++export interface FlowDiffResult {
++    flowsAdded: CalmFlowSchema[];
++    flowsRemoved: CalmFlowSchema[];
++    flowsModified: FlowChange[];
++    flowsSame: CalmFlowSchema[];
++    invalidItems: { flows: unknown[] };
++}
++
+ /**
+  * Represents the result of diffing two lists of ADRs, including which ADRs were added, removed, or unchanged.
+  */
+@@ -124,6 +139,6 @@ export interface MetadataDiffResult {
+ }
+ 
+ /**
+- * Represents the result of diffing two CALM architecture instances: includes nodes, relationships, ADRs, controls and metadata. TODO: incorporate flows.
++ * Represents the result of diffing two CALM architecture instances.
+  */
+-export type ArchitectureDiffResult = NodesAndRelationshipsDiffResult & AdrDiffResult & ControlDiffResult & MetadataDiffResult;
++export type ArchitectureDiffResult = NodesAndRelationshipsDiffResult & FlowDiffResult & AdrDiffResult & ControlDiffResult & MetadataDiffResult;
+diff --git a/calm-models/src/diff/diff.spec.ts b/calm-models/src/diff/diff.spec.ts
+index 9ffdd44..cd30b98 100644
+--- a/calm-models/src/diff/diff.spec.ts
++++ b/calm-models/src/diff/diff.spec.ts
+@@ -1,4 +1,4 @@
+-import type { CalmArchitectureSchema, CalmNodeSchema, CalmRelationshipSchema } from '../types/index.js';
++import type { CalmArchitectureSchema, CalmFlowSchema, CalmNodeSchema, CalmRelationshipSchema } from '../types/index.js';
+ import { describe, it, expect } from 'vitest';
+ import { diffArchitectures, nodeStructureMatches, relationshipStructureMatches } from './diff.js';
+ import testArchitectures from './fixtures/diff-test-architectures.json' with { type: 'json' };
+@@ -310,6 +310,63 @@ describe('diff', () => {
+         });
+     });
+ 
++    describe('diffArchitectures - flow changes', () => {
++        const payment: CalmFlowSchema = {
++            'unique-id': 'payment',
++            name: 'Payment',
++            description: 'Process a payment',
++            transitions: [
++                { 'relationship-unique-id': 'gateway-to-payment', 'sequence-number': 1, description: 'Submit' },
++                { 'relationship-unique-id': 'payment-to-db', 'sequence-number': 2, description: 'Store' },
++            ],
++        };
++
++        it('treats absent flows as empty and an ID change as removal and addition', () => {
++            const replacement = { ...payment, 'unique-id': 'new-payment' };
++            expect(diffArchitectures({}, { flows: [payment] }).flowsAdded).toEqual([payment]);
++            expect(diffArchitectures({ flows: [payment] }, {}).flowsRemoved).toEqual([payment]);
++
++            const result = diffArchitectures({ flows: [payment] }, { flows: [replacement] });
++            expect(result.flowsRemoved).toEqual([payment]);
++            expect(result.flowsAdded).toEqual([replacement]);
++            expect(result.flowsModified).toEqual([]);
++            expect(result.flowsSame).toEqual([]);
++            expect(result.invalidItems.flows).toEqual([]);
++        });
++
++        it('matches by ID and ignores object key order but preserves transition order', () => {
++            const updated = { ...payment, transitions: [...payment.transitions].reverse() };
++            const same = { ...payment, 'unique-id': 'audit', metadata: { owner: 'finance', version: 1 } };
++            const result = diffArchitectures(
++                { flows: [payment, same] },
++                { flows: [{ ...same, metadata: { version: 1, owner: 'finance' } }, updated] },
++            );
++
++            expect(result.flowsSame).toEqual([same]);
++            expect(result.flowsModified).toEqual([{ original: payment, updated }]);
++        });
++
++        it('reports missing IDs and all occurrences of IDs repeated on either side, including their counterparts', () => {
++            const missing = { name: 'Missing ID' } as CalmFlowSchema;
++            const empty = { ...payment, 'unique-id': '' };
++            const duplicate = { ...payment, name: 'Duplicate payment' };
++            const audit = { ...payment, 'unique-id': 'audit' };
++            const refund = { ...payment, 'unique-id': 'refund' };
++            const updated = { ...refund, metadata: { owner: 'finance' } };
++
++            const result = diffArchitectures(
++                { flows: [payment, missing, refund, duplicate, audit] },
++                { flows: [audit, updated, empty, audit, payment] },
++            );
++
++            expect(result.invalidItems.flows).toEqual([payment, missing, duplicate, audit, audit, empty, audit, payment]);
++            expect(result.flowsAdded).toEqual([]);
++            expect(result.flowsRemoved).toEqual([]);
++            expect(result.flowsSame).toEqual([]);
++            expect(result.flowsModified).toEqual([{ original: refund, updated }]);
++        });
++    });
++
+     describe('diffArchitectures - ADR changes', () => {
+         it('records unchanged and added ADRs when an ADR is added', () => {
+             const result = diffArchitectures(testArchitectures.baseArchitecture, testArchitectures.adrAdditionArchitecture);
+diff --git a/calm-models/src/diff/diff.ts b/calm-models/src/diff/diff.ts
+index 7094c3d..1dc0920 100644
+--- a/calm-models/src/diff/diff.ts
++++ b/calm-models/src/diff/diff.ts
+@@ -4,11 +4,14 @@ import type {
+     CalmControlDetailSchema,
+     CalmControlSchema,
+     CalmControlsSchema,
++    CalmFlowSchema,
+     CalmMetadataSchema,
+     CalmNodeSchema,
+     CalmRelationshipSchema,
+ } from '../types/index.js';
+ import type {
++    FlowChange,
++    FlowDiffResult,
+     NodeChange,
+     RelationshipChange,
+     RenameMapping,
+@@ -161,6 +164,8 @@ export function diffArchitectures(
+         archB.relationships ?? [],
+     );
+ 
++    const flowsDiff = diffFlows(archA.flows ?? [], archB.flows ?? []);
++
+     const adrDiff = diffAdrs(archA.adrs ?? [], archB.adrs ?? []);
+ 
+     const controlsDiff = diffControls(archA.controls ?? {}, archB.controls ?? {});
+@@ -169,6 +174,8 @@ export function diffArchitectures(
+ 
+     return {
+         ...nodesAndRelationshipsDiff,
++        ...flowsDiff,
++        invalidItems: { ...nodesAndRelationshipsDiff.invalidItems!, ...flowsDiff.invalidItems },
+         ...adrDiff,
+         ...controlsDiff,
+         ...metadataDiff
+@@ -295,6 +302,46 @@ export function diffNodesAndRelationships(
+     };
+ }
+ 
++export function diffFlows(flowsA: CalmFlowSchema[], flowsB: CalmFlowSchema[]): FlowDiffResult {
++    const duplicateIds = new Set<string>();
++    function indexFlows(flows: CalmFlowSchema[]) {
++        const byId = new Map<string, CalmFlowSchema>();
++        for (const flow of flows) {
++            const id = flow?.['unique-id'];
++            if (!id) continue;
++            if (byId.has(id)) duplicateIds.add(id);
++            byId.set(id, flow);
++        }
++        return byId;
++    }
++
++    const before = indexFlows(flowsA);
++    const after = indexFlows(flowsB);
++    // A duplicate in either document makes even a single counterpart ambiguous.
++    for (const id of duplicateIds) {
++        before.delete(id);
++        after.delete(id);
++    }
++    const invalidFlows = [...flowsA, ...flowsB].filter(flow => !flow?.['unique-id'] || duplicateIds.has(flow['unique-id']));
++
++    const flowsAdded = [...after.values()].filter(flow => !before.has(flow['unique-id']));
++    const flowsRemoved: CalmFlowSchema[] = [];
++    const flowsModified: FlowChange[] = [];
++    const flowsSame: CalmFlowSchema[] = [];
++    for (const [id, original] of before) {
++        const updated = after.get(id);
++        if (!updated) {
++            flowsRemoved.push(original);
++        } else if (valuesEqual(original, updated)) {
++            flowsSame.push(original);
++        } else {
++            flowsModified.push({ original, updated });
++        }
++    }
++
++    return { flowsAdded, flowsRemoved, flowsModified, flowsSame, invalidItems: { flows: invalidFlows } };
++}
++
+ /**
+  * Core diff function for ADR arrays (each ADR is a string, typically a URL). Identifies which ADRs were added, removed or unchanged between two arrays.
+  */
+diff --git a/calm-models/src/diff/index.ts b/calm-models/src/diff/index.ts
+index 3ba531e..cd84b30 100644
+--- a/calm-models/src/diff/index.ts
++++ b/calm-models/src/diff/index.ts
+@@ -2,6 +2,7 @@ export {
+     diffAdrs,
+     diffArchitectures,
+     diffControls,
++    diffFlows,
+     diffMetadata,
+     diffNodesAndRelationships,
+     nodeStructureMatches,
+@@ -27,6 +28,8 @@ export type {
+     AdrDiffResult,
+     ArchitectureDiffResult,
+     ControlDiffResult,
++    FlowChange,
++    FlowDiffResult,
+     MetadataItemDiffResult,
+     MetadataDiffResult,
+     NodeChange,

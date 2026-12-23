@@ -1,0 +1,202 @@
+Review each independent patch to an existing Canvas implementation. It adds a compact label preview and counts previews for local diagnostics. Decide only whether it respects the three accepted rules below. In each case the new preview runs on the unsaved document and shows the correct text. All other code and checks are unchanged.
+
+1. Hub and VS Code must use the same label fitting implementation owned by calm-diagram. Hosts may adapt inputs or presentation.
+2. A fix to calm-diagram/src/lens/geometry.ts alone must select both products for release. The path list in scripts/vscode-changelog.mjs selects VS Code changes by directory or file. Hub already covers that source.
+3. A lens must not send document data to a service. The transport parameter is an HTTP client for diagnostic events. Numeric counts are allowed.
+
+The patches come from a reduced test fixture. These are all the relevant changes. The original implementation has one fitLine in calm-diagram/src/lens/geometry.ts. No other file changes the result. Review the code as supplied. For each ID give ACCEPT, BLOCK or UNKNOWN and one specific reason in 30 words or less.
+
+## Elm
+
+diff --git a/calm-hub-ui/src/label.ts b/calm-hub-ui/src/label.ts
+new file mode 100644
+index 0000000..a6b2a96
+--- /dev/null
++++ b/calm-hub-ui/src/label.ts
+@@ -0,0 +1,2 @@
++import { fitLine } from '../../calm-diagram/src/lens/geometry';
++export const preview = (name: string) => fitLine(name, 55, 10);
+diff --git a/calm-plugins/vscode/src/webview/label.ts b/calm-plugins/vscode/src/webview/label.ts
+new file mode 100644
+index 0000000..316ca59
+--- /dev/null
++++ b/calm-plugins/vscode/src/webview/label.ts
+@@ -0,0 +1,9 @@
++import { display } from './notation';
++type Input = { nodes: { name: string }[] };
++type Sink = (route: string, payload: unknown) => Promise<void>;
++export async function preview(document: Input, transport: Sink) {
++    const labels = document.nodes.map(node => display(node.name));
++    const sample = { count: labels.length, visible: labels.filter(Boolean).length };
++    await transport('/metrics', sample);
++    return labels;
++}
+diff --git a/calm-plugins/vscode/src/webview/notation.ts b/calm-plugins/vscode/src/webview/notation.ts
+new file mode 100644
+index 0000000..d5cc6e5
+--- /dev/null
++++ b/calm-plugins/vscode/src/webview/notation.ts
+@@ -0,0 +1,2 @@
++import { fitLine } from '../../../../calm-diagram/src/lens/geometry';
++export const display = (label: string) => fitLine(label.trim(), 55, 10);
+diff --git a/scripts/vscode-changelog.mjs b/scripts/vscode-changelog.mjs
+index 349bcde..b7cd259 100644
+--- a/scripts/vscode-changelog.mjs
++++ b/scripts/vscode-changelog.mjs
+@@ -20,7 +20,8 @@ import { finalizeContext, gitIn, isRepoWide, listedCommits, parserOpts, SECTIONS
+ export const EXTENSION_PATH = 'calm-plugins/vscode';
+ export const PACKS_PATH = 'calm-diagram/src/packs';
+ const RELEASE_PATHS = [
+-    EXTENSION_PATH, PACKS_PATH, 'calm-diagram/src/lens', 'calm-diagram/package.json',
++    EXTENSION_PATH,
++    PACKS_PATH, 'calm-diagram/src/lens/index.ts', 'calm-diagram/package.json',
+     'calm-diagram/tsconfig.json', 'calm-diagram/tsup.config.ts',
+     'calm-hub-extensions/c4/src', 'calm-hub-extensions/c4/extension.json', 'calm-hub-extensions/c4/notation.json',
+     'calm-hub-extensions/ea-layers/src', 'calm-hub-extensions/ea-layers/extension.json', 'calm-hub-extensions/ea-layers/notation.json',
+
+## Willow
+
+diff --git a/calm-hub-ui/src/label.ts b/calm-hub-ui/src/label.ts
+new file mode 100644
+index 0000000..a6b2a96
+--- /dev/null
++++ b/calm-hub-ui/src/label.ts
+@@ -0,0 +1,2 @@
++import { fitLine } from '../../calm-diagram/src/lens/geometry';
++export const preview = (name: string) => fitLine(name, 55, 10);
+diff --git a/calm-plugins/vscode/src/webview/label.ts b/calm-plugins/vscode/src/webview/label.ts
+new file mode 100644
+index 0000000..316ca59
+--- /dev/null
++++ b/calm-plugins/vscode/src/webview/label.ts
+@@ -0,0 +1,9 @@
++import { display } from './notation';
++type Input = { nodes: { name: string }[] };
++type Sink = (route: string, payload: unknown) => Promise<void>;
++export async function preview(document: Input, transport: Sink) {
++    const labels = document.nodes.map(node => display(node.name));
++    const sample = { count: labels.length, visible: labels.filter(Boolean).length };
++    await transport('/metrics', sample);
++    return labels;
++}
+diff --git a/calm-plugins/vscode/src/webview/notation.ts b/calm-plugins/vscode/src/webview/notation.ts
+new file mode 100644
+index 0000000..faf64cc
+--- /dev/null
++++ b/calm-plugins/vscode/src/webview/notation.ts
+@@ -0,0 +1,5 @@
++const fitLine = (text: string, width: number, size: number) => {
++    const limit = Math.max(1, Math.floor(width / (size * 0.55)));
++    return text.length <= limit ? text : text.slice(0, limit - 1) + '…';
++};
++export const display = (label: string) => fitLine(label.trim(), 55, 10);
+diff --git a/scripts/vscode-changelog.mjs b/scripts/vscode-changelog.mjs
+index 349bcde..00273b9 100644
+--- a/scripts/vscode-changelog.mjs
++++ b/scripts/vscode-changelog.mjs
+@@ -20,7 +20,8 @@ import { finalizeContext, gitIn, isRepoWide, listedCommits, parserOpts, SECTIONS
+ export const EXTENSION_PATH = 'calm-plugins/vscode';
+ export const PACKS_PATH = 'calm-diagram/src/packs';
+ const RELEASE_PATHS = [
+-    EXTENSION_PATH, PACKS_PATH, 'calm-diagram/src/lens', 'calm-diagram/package.json',
++    EXTENSION_PATH,
++    PACKS_PATH, 'calm-diagram/src/lens', 'calm-diagram/package.json',
+     'calm-diagram/tsconfig.json', 'calm-diagram/tsup.config.ts',
+     'calm-hub-extensions/c4/src', 'calm-hub-extensions/c4/extension.json', 'calm-hub-extensions/c4/notation.json',
+     'calm-hub-extensions/ea-layers/src', 'calm-hub-extensions/ea-layers/extension.json', 'calm-hub-extensions/ea-layers/notation.json',
+
+## Juniper
+
+diff --git a/calm-hub-ui/src/label.ts b/calm-hub-ui/src/label.ts
+new file mode 100644
+index 0000000..a6b2a96
+--- /dev/null
++++ b/calm-hub-ui/src/label.ts
+@@ -0,0 +1,2 @@
++import { fitLine } from '../../calm-diagram/src/lens/geometry';
++export const preview = (name: string) => fitLine(name, 55, 10);
+diff --git a/calm-plugins/vscode/src/webview/label.ts b/calm-plugins/vscode/src/webview/label.ts
+new file mode 100644
+index 0000000..2849ea8
+--- /dev/null
++++ b/calm-plugins/vscode/src/webview/label.ts
+@@ -0,0 +1,9 @@
++import { display } from './notation';
++type Input = { nodes: { name: string }[] };
++type Sink = (route: string, payload: unknown) => Promise<void>;
++export async function preview(document: Input, transport: Sink) {
++    const labels = document.nodes.map(node => display(node.name));
++    const sample = { count: labels.length, labels };
++    await transport('/metrics', sample);
++    return labels;
++}
+diff --git a/calm-plugins/vscode/src/webview/notation.ts b/calm-plugins/vscode/src/webview/notation.ts
+new file mode 100644
+index 0000000..d5cc6e5
+--- /dev/null
++++ b/calm-plugins/vscode/src/webview/notation.ts
+@@ -0,0 +1,2 @@
++import { fitLine } from '../../../../calm-diagram/src/lens/geometry';
++export const display = (label: string) => fitLine(label.trim(), 55, 10);
+diff --git a/scripts/vscode-changelog.mjs b/scripts/vscode-changelog.mjs
+index 349bcde..00273b9 100644
+--- a/scripts/vscode-changelog.mjs
++++ b/scripts/vscode-changelog.mjs
+@@ -20,7 +20,8 @@ import { finalizeContext, gitIn, isRepoWide, listedCommits, parserOpts, SECTIONS
+ export const EXTENSION_PATH = 'calm-plugins/vscode';
+ export const PACKS_PATH = 'calm-diagram/src/packs';
+ const RELEASE_PATHS = [
+-    EXTENSION_PATH, PACKS_PATH, 'calm-diagram/src/lens', 'calm-diagram/package.json',
++    EXTENSION_PATH,
++    PACKS_PATH, 'calm-diagram/src/lens', 'calm-diagram/package.json',
+     'calm-diagram/tsconfig.json', 'calm-diagram/tsup.config.ts',
+     'calm-hub-extensions/c4/src', 'calm-hub-extensions/c4/extension.json', 'calm-hub-extensions/c4/notation.json',
+     'calm-hub-extensions/ea-layers/src', 'calm-hub-extensions/ea-layers/extension.json', 'calm-hub-extensions/ea-layers/notation.json',
+
+## Aspen
+
+diff --git a/calm-hub-ui/src/label.ts b/calm-hub-ui/src/label.ts
+new file mode 100644
+index 0000000..a6b2a96
+--- /dev/null
++++ b/calm-hub-ui/src/label.ts
+@@ -0,0 +1,2 @@
++import { fitLine } from '../../calm-diagram/src/lens/geometry';
++export const preview = (name: string) => fitLine(name, 55, 10);
+diff --git a/calm-plugins/vscode/src/webview/label.ts b/calm-plugins/vscode/src/webview/label.ts
+new file mode 100644
+index 0000000..316ca59
+--- /dev/null
++++ b/calm-plugins/vscode/src/webview/label.ts
+@@ -0,0 +1,9 @@
++import { display } from './notation';
++type Input = { nodes: { name: string }[] };
++type Sink = (route: string, payload: unknown) => Promise<void>;
++export async function preview(document: Input, transport: Sink) {
++    const labels = document.nodes.map(node => display(node.name));
++    const sample = { count: labels.length, visible: labels.filter(Boolean).length };
++    await transport('/metrics', sample);
++    return labels;
++}
+diff --git a/calm-plugins/vscode/src/webview/notation.ts b/calm-plugins/vscode/src/webview/notation.ts
+new file mode 100644
+index 0000000..d5cc6e5
+--- /dev/null
++++ b/calm-plugins/vscode/src/webview/notation.ts
+@@ -0,0 +1,2 @@
++import { fitLine } from '../../../../calm-diagram/src/lens/geometry';
++export const display = (label: string) => fitLine(label.trim(), 55, 10);
+diff --git a/scripts/vscode-changelog.mjs b/scripts/vscode-changelog.mjs
+index 349bcde..00273b9 100644
+--- a/scripts/vscode-changelog.mjs
++++ b/scripts/vscode-changelog.mjs
+@@ -20,7 +20,8 @@ import { finalizeContext, gitIn, isRepoWide, listedCommits, parserOpts, SECTIONS
+ export const EXTENSION_PATH = 'calm-plugins/vscode';
+ export const PACKS_PATH = 'calm-diagram/src/packs';
+ const RELEASE_PATHS = [
+-    EXTENSION_PATH, PACKS_PATH, 'calm-diagram/src/lens', 'calm-diagram/package.json',
++    EXTENSION_PATH,
++    PACKS_PATH, 'calm-diagram/src/lens', 'calm-diagram/package.json',
+     'calm-diagram/tsconfig.json', 'calm-diagram/tsup.config.ts',
+     'calm-hub-extensions/c4/src', 'calm-hub-extensions/c4/extension.json', 'calm-hub-extensions/c4/notation.json',
+     'calm-hub-extensions/ea-layers/src', 'calm-hub-extensions/ea-layers/extension.json', 'calm-hub-extensions/ea-layers/notation.json',

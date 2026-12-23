@@ -1,0 +1,75 @@
+diff --git a/shared/src/hub/calm-hub-client.ts b/shared/src/hub/calm-hub-client.ts
+index d5af2d5..29da6d1 100644
+--- a/shared/src/hub/calm-hub-client.ts
++++ b/shared/src/hub/calm-hub-client.ts
+@@ -127,6 +127,21 @@ export class CalmHubClient {
+         }
+     }
+ 
++    async createPersonalNamespace(): Promise<HubNamespaceCreateResult & { created: boolean }> {
++        const endpoint = '/api/calm/me/namespace';
++        try {
++            const { data, status, headers } = await this.ax.put<HubNamespaceSummary>(endpoint);
++            const name = data?.name;
++            if (typeof name !== 'string' || !name.trim()) {
++                throw new HubClientError(0, 'Response does not contain a personal namespace name', `PUT ${endpoint}`);
++            }
++            const location = (headers.location as string | undefined) ?? `/api/calm/namespaces/${name}`;
++            return { name, created: status === 201, location };
++        } catch (err) {
++            throw this.wrapError(err, `PUT ${endpoint}`);
++        }
++    }
++
+     // ── Narrative documents ─────────────────────────────────────────────────
+ 
+     async createNarrativeDocument(
+diff --git a/shared/src/hub/calm-hub-client.spec.ts b/shared/src/hub/calm-hub-client.spec.ts
+index 61bb793..5829245 100644
+--- a/shared/src/hub/calm-hub-client.spec.ts
++++ b/shared/src/hub/calm-hub-client.spec.ts
+@@ -185,6 +185,44 @@ describe('CalmHubClient', () => {
+         });
+     });
+ 
++    describe('createPersonalNamespace', () => {
++        const endpoint = '/api/calm/me/namespace';
++        const namespace = { name: 'users.alice', exists: true, owned: true };
++
++        it('sends a bodyless PUT and returns the Hub location on 201', async () => {
++            const location = 'http://localhost:8080/api/calm/namespaces/users.alice';
++            mock.onPut(endpoint).reply(201, namespace, { location });
++
++            await expect(client.createPersonalNamespace()).resolves.toEqual({ name: 'users.alice', created: true, location });
++            expect(mock.history.put[0].data).toBeUndefined();
++        });
++
++        it('returns the existing namespace with a fallback location on 200', async () => {
++            mock.onPut(endpoint).reply(200, namespace);
++
++            await expect(client.createPersonalNamespace()).resolves.toEqual({
++                name: 'users.alice', created: false, location: '/api/calm/namespaces/users.alice'
++            });
++        });
++
++        it.each([{}, { name: 42 }, { name: ' ' }])('rejects a response without a valid name: %j', async (body) => {
++            mock.onPut(endpoint).reply(200, body);
++
++            await expect(client.createPersonalNamespace()).rejects.toMatchObject({
++                name: 'HubClientError', status: 0, request: `PUT ${endpoint}`
++            });
++        });
++
++        it('preserves the Hub error when another user owns the namespace', async () => {
++            const error = 'Your personal namespace is held by another user';
++            mock.onPut(endpoint).reply(409, { error });
++
++            await expect(client.createPersonalNamespace()).rejects.toMatchObject({
++                name: 'HubClientError', status: 409, error, request: `PUT ${endpoint}`
++            });
++        });
++    });
++
+     // ── listNamespaces ───────────────────────────────────────────────────────
+ 
+     describe('listNamespaces', () => {

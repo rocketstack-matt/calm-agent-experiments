@@ -1,0 +1,37 @@
+import java.util.*;
+import java.util.function.Supplier;
+import org.finos.calm.store.PageRequest;
+
+class Probe {
+    static void check(String label,Object expected,Supplier<?> run) {
+        Object got;
+        try { got=run.get(); } catch (RuntimeException e) {got=e.toString();}
+        System.out.println(label+"\t"+expected+"\t"+got+"\t"+Objects.equals(got,expected));
+    }
+    public static void main(String... args) {
+        var tagged=Set.of("NAMESPACE_SUMMARY","DETAILED_VERSION","SEARCH_HIT","CONTROL_SEARCH_HIT");
+        var flags=List.of(false,true);
+        for(var shape:Bridge.Shape.values()) for(boolean include:flags) for(boolean archived:flags)
+            check("marker/"+shape+"/"+include+"/"+archived,include&&archived&&tagged.contains(shape.name())?Boolean.TRUE:null,
+                    ()->Bridge.marker(shape,include,archived));
+        var rows=List.of("b","k","q","d");var mask=Set.of("k");var page=new PageRequest(2,1);
+        for(boolean include:flags){
+            check("mirror/"+include,List.of("q","b"),()->Bridge.mirror(rows,mask,include,page));
+            check("offset/"+include,List.of("b"),()->Bridge.mirror(rows,mask,include,new PageRequest(null,2)));
+            check("export/"+include,List.of("b","q","d"),()->Bridge.exportRows(rows,mask,include,page));
+            check("hidden/"+include,List.of(),()->Bridge.exportRows(rows,Set.copyOf(rows),include,page));
+        }
+        check("mirrorNumeric",List.of("10","9"),()->Bridge.mirror(List.of("2","9","10"),Set.of(),true,new PageRequest(2,0)));
+        check("numeric",List.of("2","9"),()->Bridge.standalonePage(List.of("10","2","9"),new PageRequest(2,0)));
+        check("numericOffset",List.of("10","2147483648"),()->Bridge.standalonePage(List.of("2147483648","9","10"),page));
+        var h=List.of("f33","e10","b-SNAPSHOT");
+        check("release","e10",()->Bridge.current(h,Set.of()));
+        check("fallback","e10",()->Bridge.current(h,Set.copyOf(h)));
+        check("visible","f33",()->Bridge.current(h,Set.of("e10")));
+        check("snapshot","b-SNAPSHOT",()->Bridge.current(h,Set.of("f33","e10")));
+        check("empty",null,()->Bridge.current(List.of(),Set.of()));
+        for(boolean recorded:flags)for(boolean enabled:flags)for(boolean include:flags)for(boolean pinned:flags)for(boolean archived:flags)
+            check("alert/"+recorded+"/"+enabled+"/"+include+"/"+pinned+"/"+archived,
+                recorded&&(pinned||!archived)?"Lee":null,()->Bridge.recipient(recorded?"Lee":null,"Sam",enabled,include,pinned,archived));
+    }
+}

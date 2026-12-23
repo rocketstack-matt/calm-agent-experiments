@@ -1,0 +1,128 @@
+diff --git a/calm-hub-extensions/c4/src/fit.spec.ts b/calm-hub-extensions/c4/src/fit.spec.ts
+index 875fe93c09abebfc38c4c928845907993a89cdd9..87809e46deb5b4463745b1e45d6230b56e08eb31 100644
+--- a/calm-hub-extensions/c4/src/fit.spec.ts
++++ b/calm-hub-extensions/c4/src/fit.spec.ts
+@@ -5,6 +5,12 @@ const reply = (nodes: { id: string; label: string }[], edges: { id: string; sour
+     fitLensReply({ title: 't', graph: { groups: [], nodes, edges }, controls });
+ 
+ describe('fitLensReply', () => {
++    it('cuts a label by code point, so an emoji is never split', () => {
++        const fitted = reply([{ id: 'a', label: '🚀'.repeat(250) }, { id: 'b', label: 'x'.repeat(200) }]);
++        expect(fitted.graph.nodes[0].label).toBe(`${'🚀'.repeat(199)}…`);
++        expect(fitted.graph.nodes[1].label).toBe('x'.repeat(200));
++    });
++
+     it('gives a long id a short id that no other id of the reply uses', () => {
+         const long = 'x'.repeat(129);
+         const taken = `${'x'.repeat(99)}…#4ee8de874a27aad7`;
+diff --git a/calm-hub-extensions/c4/src/fit.ts b/calm-hub-extensions/c4/src/fit.ts
+index 90c170ed3cc8fa1f73fb891f3d194a005a8d4319..4861cef8974588b805c55ee9d2e3bd3804ea24d9 100644
+--- a/calm-hub-extensions/c4/src/fit.ts
++++ b/calm-hub-extensions/c4/src/fit.ts
+@@ -1,11 +1,11 @@
+ // The limits of lens.schema.json for hubApi 0. Hub refuses the whole reply when one field is over its limit.
+ const MAX = { id: 128, calm: 256, calmIds: 32, label: 200, text: 500, technology: 200, title: 200, param: 128, itemLabel: 100, items: 200 } as const;
+ 
+-/** Cuts text to `max` UTF-16 units, as Hub counts them, and marks the cut with an ellipsis. */
++/** Cuts text to `max` code points, as Hub counts them, and marks the cut with an ellipsis. */
+ export function clip(value: string, max: number): string {
+-    if (value.length <= max) return value;
+-    const end = /[\uD800-\uDBFF]/.test(value[max - 2]) ? max - 2 : max - 1;
+-    return `${value.slice(0, end)}…`;
++    const chars = [...value];
++    if (chars.length <= max) return value;
++    return `${chars.slice(0, max - 1).join('')}…`;
+ }
+ 
+ function hash(value: string): string {
+diff --git a/calm-hub-extensions/ea-layers/src/fit.spec.ts b/calm-hub-extensions/ea-layers/src/fit.spec.ts
+index 875fe93c09abebfc38c4c928845907993a89cdd9..87809e46deb5b4463745b1e45d6230b56e08eb31 100644
+--- a/calm-hub-extensions/ea-layers/src/fit.spec.ts
++++ b/calm-hub-extensions/ea-layers/src/fit.spec.ts
+@@ -5,6 +5,12 @@ const reply = (nodes: { id: string; label: string }[], edges: { id: string; sour
+     fitLensReply({ title: 't', graph: { groups: [], nodes, edges }, controls });
+ 
+ describe('fitLensReply', () => {
++    it('cuts a label by code point, so an emoji is never split', () => {
++        const fitted = reply([{ id: 'a', label: '🚀'.repeat(250) }, { id: 'b', label: 'x'.repeat(200) }]);
++        expect(fitted.graph.nodes[0].label).toBe(`${'🚀'.repeat(199)}…`);
++        expect(fitted.graph.nodes[1].label).toBe('x'.repeat(200));
++    });
++
+     it('gives a long id a short id that no other id of the reply uses', () => {
+         const long = 'x'.repeat(129);
+         const taken = `${'x'.repeat(99)}…#4ee8de874a27aad7`;
+diff --git a/calm-hub-extensions/ea-layers/src/fit.ts b/calm-hub-extensions/ea-layers/src/fit.ts
+index fad7b71bcc76a62d7244cb882f0721e2d19cda8b..a823c49f6109bcbbeef30ca593b9c74ed60b7d1e 100644
+--- a/calm-hub-extensions/ea-layers/src/fit.ts
++++ b/calm-hub-extensions/ea-layers/src/fit.ts
+@@ -1,11 +1,11 @@
+ // The limits of lens.schema.json for hubApi 0. Hub refuses the whole reply when one field is over its limit.
+ const MAX = { id: 128, calm: 256, label: 200, text: 500, technology: 200, title: 200, param: 128, itemLabel: 100, items: 200 } as const;
+ 
+-/** Cuts text to `max` UTF-16 units, as Hub counts them, and marks the cut with an ellipsis. */
++/** Cuts text to `max` code points, as Hub counts them, and marks the cut with an ellipsis. */
+ export function clip(value: string, max: number): string {
+-    if (value.length <= max) return value;
+-    const end = /[\uD800-\uDBFF]/.test(value[max - 2]) ? max - 2 : max - 1;
+-    return `${value.slice(0, end)}…`;
++    const chars = [...value];
++    if (chars.length <= max) return value;
++    return `${chars.slice(0, max - 1).join('')}…`;
+ }
+ 
+ function hash(value: string): string {
+diff --git a/calm-plugins/vscode/src/webview/App.tsx b/calm-plugins/vscode/src/webview/App.tsx
+index 9fe782481c39858f07da9ba8204064821643b16e..322d8f7fc4be61f10f7c55ae55019accec0e8509 100644
+--- a/calm-plugins/vscode/src/webview/App.tsx
++++ b/calm-plugins/vscode/src/webview/App.tsx
+@@ -873,7 +873,8 @@ function CanvasApp() {
+             const STANDARD_VARIANTS = new Set(['connects', 'interacts', 'deployed-in', 'composed-of', 'options']);
+             const customVariantLabel = !STANDARD_VARIANTS.has(variant) ? variant : '';
+             const rawLabel = (data.protocol as string) || (data.description as string) || customVariantLabel;
+-            const label = rawLabel && rawLabel.length > 30 ? rawLabel.slice(0, 30) + '...' : rawLabel;
++            const labelChars = rawLabel ? [...rawLabel] : [];
++            const label = labelChars.length > 30 ? labelChars.slice(0, 30).join('') + '...' : rawLabel;
+             const direction = (data.direction as string) ?? 'source-to-target';
+             const arrow = { type: MarkerType.ArrowClosed, width: 15, height: 15 };
+             const markerEnd = (direction === 'source-to-target' || direction === 'bidirectional') ? arrow : undefined;
+diff --git a/calm-plugins/vscode/src/webview/transforms/calm-parser-flows.test.ts b/calm-plugins/vscode/src/webview/transforms/calm-parser-flows.test.ts
+index 1564b918ae05f0dca85b07b40411d95fe8bdddbf..20feda66900e8f9367c1a3a4b62d95585df4603e 100644
+--- a/calm-plugins/vscode/src/webview/transforms/calm-parser-flows.test.ts
++++ b/calm-plugins/vscode/src/webview/transforms/calm-parser-flows.test.ts
+@@ -106,6 +106,21 @@ describe('edge label truncation', () => {
+         expect((edge!.label as string).endsWith('...')).toBe(true);
+     });
+ 
++    it('cuts an edge label by code point, so an emoji is never split', () => {
++        const arch: CalmArchitecture = {
++            ...minimalArch,
++            relationships: [
++                {
++                    'unique-id': 'rel-emoji',
++                    'relationship-type': { connects: { source: { node: 'svc-a' }, destination: { node: 'svc-b' } } },
++                    description: '🚀'.repeat(40),
++                },
++            ],
++        };
++        const edge = parseCALMData(arch).edges.find(e => (e.data as any)?.calmRelId === 'rel-emoji');
++        expect(edge!.label).toBe(`${'🚀'.repeat(30)}...`);
++    });
++
+     it('does not truncate short descriptions', () => {
+         const arch: CalmArchitecture = {
+             ...minimalArch,
+diff --git a/calm-plugins/vscode/src/webview/transforms/calm-parser.ts b/calm-plugins/vscode/src/webview/transforms/calm-parser.ts
+index 94efc893f19e9e9e4fe51b0ce2f6cc97f64c676e..8346e1f674accb3dc982b6d1db1a6095a4683dc2 100644
+--- a/calm-plugins/vscode/src/webview/transforms/calm-parser.ts
++++ b/calm-plugins/vscode/src/webview/transforms/calm-parser.ts
+@@ -19,7 +19,8 @@ const MAX_LABEL_LENGTH = 30;
+ 
+ function truncate(text: string | undefined, max: number): string | undefined {
+     if (!text) return text;
+-    return text.length > max ? text.slice(0, max) + '...' : text;
++    const chars = [...text];
++    return chars.length > max ? chars.slice(0, max).join('') + '...' : text;
+ }
+ 
+ const NODE_WIDTH = DEFAULT_DETAIL_NODE_VISUAL.width;

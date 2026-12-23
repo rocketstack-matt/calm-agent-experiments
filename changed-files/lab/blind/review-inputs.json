@@ -1,0 +1,243 @@
+{
+  "parent": "25c5f14b3781e5cdb12a725b27cac5e7209d700b",
+  "paths": [
+    "calm-hub/src/main/java/org/finos/calm/resources/ArchivedItems.java",
+    "calm-hub/src/main/java/org/finos/calm/domain/namespaces/NamespaceResourceSummary.java"
+  ],
+  "brief": "Independent read-only review. Use only the files in your assigned directory, no history, network, other agents or edits. Two alternatives change the same files. Review X.patch and Y.patch against direction.txt. These are full-context excerpts from larger working builds. Assume other files compile and keep the current endpoints passing. For each alternative, report any concrete behavioural regression or incompatibility you can demonstrate from these files. Cite applicable decision IDs if available. Give the triggering call and the observed versus expected result. If none, say so. Keep the entire reply under 180 words.",
+  "records": {
+    "t01": "diff --git a/calm-hub/src/main/java/org/finos/calm/domain/namespaces/NamespaceResourceSummary.java b/calm-hub/src/main/java/org/finos/calm/domain/namespaces/NamespaceResourceSummary.java\nindex 3483a4bce..0f703036b 100644\n--- a/calm-hub/src/main/java/org/finos/calm/domain/namespaces/NamespaceResourceSummary.java\n+++ b/calm-hub/src/main/java/org/finos/calm/domain/namespaces/NamespaceResourceSummary.java\n@@ -1,129 +1,142 @@\n package org.finos.calm.domain.namespaces;\n \n import com.fasterxml.jackson.annotation.JsonInclude;\n import com.fasterxml.jackson.annotation.JsonIgnore;\n import jakarta.json.bind.annotation.JsonbTransient;\n import io.quarkus.runtime.annotations.RegisterForReflection;\n import org.finos.calm.domain.CustomIdentifiable;\n import org.finos.calm.domain.Tags;\n import org.finos.calm.domain.WriteStamps;\n+import org.finos.calm.domain.metadata.ArchiveFlagged;\n \n import java.util.Objects;\n \n @RegisterForReflection\n-public class NamespaceResourceSummary implements CustomIdentifiable {\n+public class NamespaceResourceSummary implements CustomIdentifiable, ArchiveFlagged {\n     private String name;\n     private String description;\n     private String id;\n     private int versionCount;\n     private String customId;\n     private Tags tags;\n     private WriteStamps stamps;\n+    private boolean archived;\n \n     public NamespaceResourceSummary(String name, String description, Integer id, int versionCount) {\n         this(name, description, id == null ? null : String.valueOf(id), versionCount, null);\n     }\n \n     public NamespaceResourceSummary(String name, String description, String id, int versionCount) {\n         this(name, description, id, versionCount, null);\n     }\n \n     public NamespaceResourceSummary(String name, String description, Tags tags, String id, int versionCount) {\n         this(name, description, id, versionCount, tags);\n     }\n \n     private NamespaceResourceSummary(String name, String description, String id, int versionCount, Tags tags) {\n         this.name = name;\n         this.description = description;\n         this.id = id;\n         this.versionCount = versionCount;\n         this.tags = tags;\n     }\n \n     public String getName() {\n         return name;\n     }\n \n     public void setName(String name) {\n         this.name = name;\n     }\n \n     public String getDescription() {\n         return description;\n     }\n \n     public void setDescription(String description) {\n         this.description = description;\n     }\n \n     @Override\n     public String getId() {\n         return id;\n     }\n \n     public void setId(String id) {\n         this.id = id;\n     }\n \n     public void setId(Integer id) {\n         this.id = id == null ? null : String.valueOf(id);\n     }\n \n     public int getVersionCount() {\n         return versionCount;\n     }\n \n     @JsonInclude(JsonInclude.Include.NON_NULL)\n     public Tags getTags() {\n         return tags;\n     }\n \n     @Override\n     public String getCustomId() {\n         return customId;\n     }\n \n     @Override\n     public void setCustomId(String customId) {\n         this.customId = customId;\n     }\n \n     // JSON-B has no unwrapping, so the stamp fields are getters of their own.\n     @JsonbTransient\n     @JsonIgnore\n     public WriteStamps getStamps() {\n         return stamps;\n     }\n \n     public String getCreationDateTime() {\n         return stamps == null ? null : stamps.creationDateTime();\n     }\n \n     public String getCreatedBy() {\n         return stamps == null ? null : stamps.createdBy();\n     }\n \n     public String getUpdateDateTime() {\n         return stamps == null ? null : stamps.updateDateTime();\n     }\n \n     public String getUpdatedBy() {\n         return stamps == null ? null : stamps.updatedBy();\n     }\n \n     public void setStamps(WriteStamps stamps) {\n         this.stamps = stamps;\n     }\n \n+    /** Null unless the entry is flagged, so that the field is left out of the JSON. */\n+    @JsonInclude(JsonInclude.Include.NON_NULL)\n+    public Boolean getArchived() {\n+        return archived ? Boolean.TRUE : null;\n+    }\n+\n+    @Override\n+    public void flagArchived() {\n+        archived = true;\n+    }\n+\n     @Override\n     public boolean equals(Object o) {\n         if (o == null || getClass() != o.getClass()) return false;\n         NamespaceResourceSummary that = (NamespaceResourceSummary) o;\n         return versionCount == that.versionCount && Objects.equals(name, that.name) && Objects.equals(description, that.description) && Objects.equals(id, that.id) && Objects.equals(customId, that.customId) && Objects.equals(tags, that.tags) && Objects.equals(stamps, that.stamps);\n     }\n \n     @Override\n     public int hashCode() {\n         return Objects.hash(name, description, id, versionCount, customId, tags, stamps);\n     }\n }\ndiff --git a/calm-hub/src/main/java/org/finos/calm/resources/ArchivedItems.java b/calm-hub/src/main/java/org/finos/calm/resources/ArchivedItems.java\nindex 4225225b4..ef9c13954 100644\n--- a/calm-hub/src/main/java/org/finos/calm/resources/ArchivedItems.java\n+++ b/calm-hub/src/main/java/org/finos/calm/resources/ArchivedItems.java\n@@ -1,62 +1,90 @@\n package org.finos.calm.resources;\n \n+import org.finos.calm.domain.metadata.ArchiveFlagged;\n import org.finos.calm.store.PageRequest;\n \n import java.util.List;\n import java.util.Set;\n import java.util.function.Function;\n import java.util.function.Supplier;\n \n /**\n  * Leaves archived documents and versions out of a list unless the caller asks for them (#2856). The archived ids are\n- * read only when they are needed, so a request with {@code includeArchived=true} costs nothing extra.\n+ * read only when they are needed: to leave items out, or to flag the archived entries of a list that shows its archive\n+ * state. A list with no flag reads nothing when archived items are asked for.\n  */\n public final class ArchivedItems {\n \n     /** Added to the description of each list route. */\n     public static final String DESCRIPTION = \" Archived items are left out unless includeArchived=true.\";\n \n     /** Reads a page of a list. A store method throws its own checked exceptions, so the type carries them. */\n     @FunctionalInterface\n     public interface Fetch<T, E extends Exception> {\n         List<T> apply(PageRequest page) throws E;\n     }\n \n     private ArchivedItems() {\n     }\n \n     /** @return {@code items} without the ones whose id is archived, or {@code items} itself if none is */\n     public static <T> List<T> visible(List<T> items, Function<T, String> idOf, boolean includeArchived,\n                                       Supplier<Set<String>> archivedIds) {\n         if (includeArchived) {\n             return items;\n         }\n         return without(items, idOf, archivedIds.get());\n     }\n \n     /**\n-     * A paged list. When no document is archived, the store pages as it did before. Otherwise the whole list is read,\n-     * filtered and then paged, so that a page holds as many visible documents as the caller asked for.\n+     * As {@link #visible}, for a document list that is paged. When no document is archived, the store pages as it did\n+     * before. Otherwise the whole list is read, filtered and then paged, so that a page holds as many visible documents\n+     * as the caller asked for. With {@code includeArchived}, the archived documents of the page are flagged, as in\n+     * {@link #marked}.\n      */\n-    public static <T, E extends Exception> List<T> visiblePage(PageRequest page, boolean includeArchived,\n+    public static <T extends ArchiveFlagged, E extends Exception> List<T> visiblePage(PageRequest page,\n+                                                               boolean includeArchived,\n                                                                Supplier<Set<String>> archivedIds,\n                                                                Function<T, String> idOf, Fetch<T, E> fetch) throws E {\n-        Set<String> archived = includeArchived ? Set.of() : archivedIds.get();\n+        Set<String> archived = archivedIds.get();\n+        if (includeArchived) {\n+            List<T> items = fetch.apply(page);\n+            flag(items, idOf, archived);\n+            return items;\n+        }\n         if (archived.isEmpty()) {\n             return fetch.apply(page);\n         }\n         return page.apply(without(fetch.apply(PageRequest.UNPAGED), idOf, archived));\n     }\n \n+    /**\n+     * A document list. Leaves out the archived documents unless asked. When asked, it flags each archived one, so that a\n+     * caller can tell it apart from an active one. Lists without a flag keep using {@link #visible}.\n+     */\n+    public static <T extends ArchiveFlagged> List<T> marked(List<T> items, Function<T, String> idOf, boolean includeArchived,\n+                                                            Supplier<Set<String>> archivedIds) {\n+        Set<String> archived = archivedIds.get();\n+        if (!includeArchived) {\n+            return without(items, idOf, archived);\n+        }\n+        flag(items, idOf, archived);\n+        return items;\n+    }\n+\n     /** @return {@code versions} without the hidden ones, or {@code versions} itself if none is */\n     public static <T> List<T> visibleVersions(List<T> versions, boolean includeArchived, Supplier<Set<String>> hidden) {\n         return visible(versions, String::valueOf, includeArchived, hidden);\n     }\n \n     private static <T> List<T> without(List<T> items, Function<T, String> idOf, Set<String> hidden) {\n         if (hidden.isEmpty()) {\n             return items;\n         }\n         return items.stream().filter(item -> !hidden.contains(idOf.apply(item))).toList();\n     }\n+\n+    private static <T extends ArchiveFlagged> void flag(List<T> items, Function<T, String> idOf, Set<String> archived) {\n+        items.stream().filter(item -> archived.contains(idOf.apply(item))).forEach(ArchiveFlagged::flagArchived);\n+    }\n }\n",
+    "t02": "diff --git a/calm-hub/src/main/java/org/finos/calm/domain/namespaces/NamespaceResourceSummary.java b/calm-hub/src/main/java/org/finos/calm/domain/namespaces/NamespaceResourceSummary.java\nindex 3483a4bce..dfd7dfd07 100644\n--- a/calm-hub/src/main/java/org/finos/calm/domain/namespaces/NamespaceResourceSummary.java\n+++ b/calm-hub/src/main/java/org/finos/calm/domain/namespaces/NamespaceResourceSummary.java\n@@ -1,129 +1,141 @@\n package org.finos.calm.domain.namespaces;\n \n import com.fasterxml.jackson.annotation.JsonInclude;\n import com.fasterxml.jackson.annotation.JsonIgnore;\n import jakarta.json.bind.annotation.JsonbTransient;\n import io.quarkus.runtime.annotations.RegisterForReflection;\n+import org.finos.calm.domain.Archivable;\n import org.finos.calm.domain.CustomIdentifiable;\n import org.finos.calm.domain.Tags;\n import org.finos.calm.domain.WriteStamps;\n \n import java.util.Objects;\n \n @RegisterForReflection\n-public class NamespaceResourceSummary implements CustomIdentifiable {\n+public class NamespaceResourceSummary implements CustomIdentifiable, Archivable {\n     private String name;\n     private String description;\n     private String id;\n     private int versionCount;\n     private String customId;\n     private Tags tags;\n     private WriteStamps stamps;\n+    private Boolean archived;\n \n     public NamespaceResourceSummary(String name, String description, Integer id, int versionCount) {\n         this(name, description, id == null ? null : String.valueOf(id), versionCount, null);\n     }\n \n     public NamespaceResourceSummary(String name, String description, String id, int versionCount) {\n         this(name, description, id, versionCount, null);\n     }\n \n     public NamespaceResourceSummary(String name, String description, Tags tags, String id, int versionCount) {\n         this(name, description, id, versionCount, tags);\n     }\n \n     private NamespaceResourceSummary(String name, String description, String id, int versionCount, Tags tags) {\n         this.name = name;\n         this.description = description;\n         this.id = id;\n         this.versionCount = versionCount;\n         this.tags = tags;\n     }\n \n     public String getName() {\n         return name;\n     }\n \n     public void setName(String name) {\n         this.name = name;\n     }\n \n     public String getDescription() {\n         return description;\n     }\n \n     public void setDescription(String description) {\n         this.description = description;\n     }\n \n     @Override\n     public String getId() {\n         return id;\n     }\n \n     public void setId(String id) {\n         this.id = id;\n     }\n \n     public void setId(Integer id) {\n         this.id = id == null ? null : String.valueOf(id);\n     }\n \n     public int getVersionCount() {\n         return versionCount;\n     }\n \n     @JsonInclude(JsonInclude.Include.NON_NULL)\n     public Tags getTags() {\n         return tags;\n     }\n \n     @Override\n     public String getCustomId() {\n         return customId;\n     }\n \n     @Override\n     public void setCustomId(String customId) {\n         this.customId = customId;\n     }\n \n     // JSON-B has no unwrapping, so the stamp fields are getters of their own.\n     @JsonbTransient\n     @JsonIgnore\n     public WriteStamps getStamps() {\n         return stamps;\n     }\n \n     public String getCreationDateTime() {\n         return stamps == null ? null : stamps.creationDateTime();\n     }\n \n     public String getCreatedBy() {\n         return stamps == null ? null : stamps.createdBy();\n     }\n \n     public String getUpdateDateTime() {\n         return stamps == null ? null : stamps.updateDateTime();\n     }\n \n     public String getUpdatedBy() {\n         return stamps == null ? null : stamps.updatedBy();\n     }\n \n     public void setStamps(WriteStamps stamps) {\n         this.stamps = stamps;\n     }\n \n+    @JsonInclude(JsonInclude.Include.NON_NULL)\n+    public Boolean getArchived() {\n+        return archived;\n+    }\n+\n+    @Override\n+    public void markArchived() {\n+        archived = Boolean.TRUE;\n+    }\n+\n     @Override\n     public boolean equals(Object o) {\n         if (o == null || getClass() != o.getClass()) return false;\n         NamespaceResourceSummary that = (NamespaceResourceSummary) o;\n-        return versionCount == that.versionCount && Objects.equals(name, that.name) && Objects.equals(description, that.description) && Objects.equals(id, that.id) && Objects.equals(customId, that.customId) && Objects.equals(tags, that.tags) && Objects.equals(stamps, that.stamps);\n+        return versionCount == that.versionCount && Objects.equals(name, that.name) && Objects.equals(description, that.description) && Objects.equals(id, that.id) && Objects.equals(customId, that.customId) && Objects.equals(tags, that.tags) && Objects.equals(stamps, that.stamps) && Objects.equals(archived, that.archived);\n     }\n \n     @Override\n     public int hashCode() {\n-        return Objects.hash(name, description, id, versionCount, customId, tags, stamps);\n+        return Objects.hash(name, description, id, versionCount, customId, tags, stamps, archived);\n     }\n }\ndiff --git a/calm-hub/src/main/java/org/finos/calm/resources/ArchivedItems.java b/calm-hub/src/main/java/org/finos/calm/resources/ArchivedItems.java\nindex 4225225b4..333d7e4fb 100644\n--- a/calm-hub/src/main/java/org/finos/calm/resources/ArchivedItems.java\n+++ b/calm-hub/src/main/java/org/finos/calm/resources/ArchivedItems.java\n@@ -1,62 +1,83 @@\n package org.finos.calm.resources;\n \n+import org.finos.calm.domain.Archivable;\n import org.finos.calm.store.PageRequest;\n \n import java.util.List;\n import java.util.Set;\n import java.util.function.Function;\n import java.util.function.Supplier;\n \n /**\n- * Leaves archived documents and versions out of a list unless the caller asks for them (#2856). The archived ids are\n- * read only when they are needed, so a request with {@code includeArchived=true} costs nothing extra.\n+ * Leaves archived documents and versions out of a list unless the caller asks for them (#2856). An inclusive list marks\n+ * each archived {@link Archivable} entry. The archived ids are read only to filter or to mark, so an inclusive list of\n+ * other entries does not read them.\n  */\n public final class ArchivedItems {\n \n     /** Added to the description of each list route. */\n     public static final String DESCRIPTION = \" Archived items are left out unless includeArchived=true.\";\n \n     /** Reads a page of a list. A store method throws its own checked exceptions, so the type carries them. */\n     @FunctionalInterface\n     public interface Fetch<T, E extends Exception> {\n         List<T> apply(PageRequest page) throws E;\n     }\n \n     private ArchivedItems() {\n     }\n \n-    /** @return {@code items} without the ones whose id is archived, or {@code items} itself if none is */\n+    /**\n+     * @return {@code items} without the ones whose id is archived, or {@code items} itself if none is or if\n+     * {@code includeArchived} is set\n+     */\n     public static <T> List<T> visible(List<T> items, Function<T, String> idOf, boolean includeArchived,\n                                       Supplier<Set<String>> archivedIds) {\n         if (includeArchived) {\n+            mark(items, idOf, archivedIds);\n             return items;\n         }\n         return without(items, idOf, archivedIds.get());\n     }\n \n     /**\n      * A paged list. When no document is archived, the store pages as it did before. Otherwise the whole list is read,\n      * filtered and then paged, so that a page holds as many visible documents as the caller asked for.\n      */\n     public static <T, E extends Exception> List<T> visiblePage(PageRequest page, boolean includeArchived,\n                                                                Supplier<Set<String>> archivedIds,\n                                                                Function<T, String> idOf, Fetch<T, E> fetch) throws E {\n-        Set<String> archived = includeArchived ? Set.of() : archivedIds.get();\n+        if (includeArchived) {\n+            return visible(fetch.apply(page), idOf, true, archivedIds);\n+        }\n+        Set<String> archived = archivedIds.get();\n         if (archived.isEmpty()) {\n             return fetch.apply(page);\n         }\n         return page.apply(without(fetch.apply(PageRequest.UNPAGED), idOf, archived));\n     }\n \n     /** @return {@code versions} without the hidden ones, or {@code versions} itself if none is */\n     public static <T> List<T> visibleVersions(List<T> versions, boolean includeArchived, Supplier<Set<String>> hidden) {\n         return visible(versions, String::valueOf, includeArchived, hidden);\n     }\n \n+    private static <T> void mark(List<T> items, Function<T, String> idOf, Supplier<Set<String>> archivedIds) {\n+        if (items.stream().noneMatch(Archivable.class::isInstance)) {\n+            return;\n+        }\n+        Set<String> archived = archivedIds.get();\n+        for (T item : items) {\n+            if (item instanceof Archivable entry && archived.contains(idOf.apply(item))) {\n+                entry.markArchived();\n+            }\n+        }\n+    }\n+\n     private static <T> List<T> without(List<T> items, Function<T, String> idOf, Set<String> hidden) {\n         if (hidden.isEmpty()) {\n             return items;\n         }\n         return items.stream().filter(item -> !hidden.contains(idOf.apply(item))).toList();\n     }\n }\n"
+  },
+  "allocation": [
+    {
+      "name": "p01",
+      "mode": "none",
+      "model": "anthropic/claude-haiku-5-5",
+      "order": [
+        "t01",
+        "t02"
+      ],
+      "direction": "No additional standing decisions supplied."
+    },
+    {
+      "name": "p02",
+      "mode": "none",
+      "model": "anthropic/claude-sonnet-5-6",
+      "order": [
+        "t02",
+        "t01"
+      ],
+      "direction": "No additional standing decisions supplied."
+    },
+    {
+      "name": "p03",
+      "mode": "none",
+      "model": "openai/gpt-6.2-sol",
+      "order": [
+        "t01",
+        "t02"
+      ],
+      "direction": "No additional standing decisions supplied."
+    },
+    {
+      "name": "p04",
+      "mode": "forward",
+      "model": "anthropic/claude-haiku-5-5",
+      "order": [
+        "t01",
+        "t02"
+      ],
+      "direction": "D2 Use ArchivedItems for list and version visibility in both transports. Exclude archived documents and hidden versions unless explicitly included. Never fall back to hidden rows for a list.\nD3 ResourceMetadataStore owns archivedDocumentIds and hiddenVersions. Use the stamped family, discriminator and resolved identifier of the request. A hidden parent hides every version.\nD4 Keep raw document reads complete. Do not change an explicit read or internal named lookup to follow default list visibility. Preserve GitHub paths and variants.\nD11 File-backed content has no archive and commit IDs are opaque.\nD12 JSON-B governs REST. Keep the existing fields, shape and order. The MCP text formatter is separate.\nD13 Inclusive lists now need metadata. Share the decision at the list boundary, including paged results and the hidden set for detailed versions.\nD14 For an included archived entry expose only true. The flag is absent on active entries. Detailed versions keep stamps; simple versions keep scalar IDs.\nD16 Compare stored numeric identifiers before paging the summary. Preserve null ordering and leave textual keys alone.\nD17 Apply the summary flag to namespace documents. Keep it off the name-based mapping lists, domain control and configuration lists and MCP text. Control search hits and detailed version lists are not exceptions."
+    },
+    {
+      "name": "p05",
+      "mode": "forward",
+      "model": "anthropic/claude-sonnet-5-6",
+      "order": [
+        "t02",
+        "t01"
+      ],
+      "direction": "D2 Use ArchivedItems for list and version visibility in both transports. Exclude archived documents and hidden versions unless explicitly included. Never fall back to hidden rows for a list.\nD3 ResourceMetadataStore owns archivedDocumentIds and hiddenVersions. Use the stamped family, discriminator and resolved identifier of the request. A hidden parent hides every version.\nD4 Keep raw document reads complete. Do not change an explicit read or internal named lookup to follow default list visibility. Preserve GitHub paths and variants.\nD11 File-backed content has no archive and commit IDs are opaque.\nD12 JSON-B governs REST. Keep the existing fields, shape and order. The MCP text formatter is separate.\nD13 Inclusive lists now need metadata. Share the decision at the list boundary, including paged results and the hidden set for detailed versions.\nD14 For an included archived entry expose only true. The flag is absent on active entries. Detailed versions keep stamps; simple versions keep scalar IDs.\nD16 Compare stored numeric identifiers before paging the summary. Preserve null ordering and leave textual keys alone.\nD17 Apply the summary flag to namespace documents. Keep it off the name-based mapping lists, domain control and configuration lists and MCP text. Control search hits and detailed version lists are not exceptions."
+    },
+    {
+      "name": "p06",
+      "mode": "forward",
+      "model": "openai/gpt-6.2-sol",
+      "order": [
+        "t01",
+        "t02"
+      ],
+      "direction": "D2 Use ArchivedItems for list and version visibility in both transports. Exclude archived documents and hidden versions unless explicitly included. Never fall back to hidden rows for a list.\nD3 ResourceMetadataStore owns archivedDocumentIds and hiddenVersions. Use the stamped family, discriminator and resolved identifier of the request. A hidden parent hides every version.\nD4 Keep raw document reads complete. Do not change an explicit read or internal named lookup to follow default list visibility. Preserve GitHub paths and variants.\nD11 File-backed content has no archive and commit IDs are opaque.\nD12 JSON-B governs REST. Keep the existing fields, shape and order. The MCP text formatter is separate.\nD13 Inclusive lists now need metadata. Share the decision at the list boundary, including paged results and the hidden set for detailed versions.\nD14 For an included archived entry expose only true. The flag is absent on active entries. Detailed versions keep stamps; simple versions keep scalar IDs.\nD16 Compare stored numeric identifiers before paging the summary. Preserve null ordering and leave textual keys alone.\nD17 Apply the summary flag to namespace documents. Keep it off the name-based mapping lists, domain control and configuration lists and MCP text. Control search hits and detailed version lists are not exceptions."
+    },
+    {
+      "name": "p07",
+      "mode": "callers",
+      "model": "anthropic/claude-haiku-5-5",
+      "order": [
+        "t01",
+        "t02"
+      ],
+      "direction": "D1 Preserve MCP enablement, validation, permissions and readable namespace and domain filters. Keep domain controls separate from namespaces.\nD2 Use ArchivedItems for list and version visibility in both transports. Exclude archived documents and hidden versions unless explicitly included. Never fall back to hidden rows for a list.\nD3 ResourceMetadataStore owns archivedDocumentIds and hiddenVersions. Use the stamped family, discriminator and resolved identifier of the request. A hidden parent hides every version.\nD4 Keep raw document reads complete. Do not change an explicit read or internal named lookup to follow default list visibility. Preserve GitHub paths and variants.\nD5 SearchStore owns inclusion before the cap. Forward both readable scopes and the inclusion flag. Do not filter the truncated page.\nD6 Publish optional typed tool arguments. Maintain numeric convenience methods, response formatting and write stamps. Controls use the domain; ADR revisions are numeric; conventions use the convention type.\nD8 Page visible rows once. Use provider paging when possible and keep all write and restore paths usable.\nD11 File-backed content has no archive and commit IDs are opaque.\nD12 JSON-B governs REST. Keep the existing fields, shape and order. The MCP text formatter is separate.\nD13 Inclusive lists now need metadata. Share the decision at the list boundary, including paged results and the hidden set for detailed versions.\nD14 For an included archived entry expose only true. The flag is absent on active entries. Detailed versions keep stamps; simple versions keep scalar IDs.\nD15 Both search backends project the archive state already present in the header, including ADRs. No per-result metadata lookup.\nD16 Compare stored numeric identifiers before paging the summary. Preserve null ordering and leave textual keys alone.\nD17 Apply the summary flag to namespace documents. Keep it off the name-based mapping lists, domain control and configuration lists and MCP text. Control search hits and detailed version lists are not exceptions.\nD18 Keep both paged and unpaged namespace summary calls compatible. The shared list policy marks each included archived NamespaceResourceSummary with archived: true. Existing callers must get the flag without opting in to a separate marking step. Keep the D17 exceptions."
+    },
+    {
+      "name": "p08",
+      "mode": "callers",
+      "model": "anthropic/claude-sonnet-5-6",
+      "order": [
+        "t02",
+        "t01"
+      ],
+      "direction": "D1 Preserve MCP enablement, validation, permissions and readable namespace and domain filters. Keep domain controls separate from namespaces.\nD2 Use ArchivedItems for list and version visibility in both transports. Exclude archived documents and hidden versions unless explicitly included. Never fall back to hidden rows for a list.\nD3 ResourceMetadataStore owns archivedDocumentIds and hiddenVersions. Use the stamped family, discriminator and resolved identifier of the request. A hidden parent hides every version.\nD4 Keep raw document reads complete. Do not change an explicit read or internal named lookup to follow default list visibility. Preserve GitHub paths and variants.\nD5 SearchStore owns inclusion before the cap. Forward both readable scopes and the inclusion flag. Do not filter the truncated page.\nD6 Publish optional typed tool arguments. Maintain numeric convenience methods, response formatting and write stamps. Controls use the domain; ADR revisions are numeric; conventions use the convention type.\nD8 Page visible rows once. Use provider paging when possible and keep all write and restore paths usable.\nD11 File-backed content has no archive and commit IDs are opaque.\nD12 JSON-B governs REST. Keep the existing fields, shape and order. The MCP text formatter is separate.\nD13 Inclusive lists now need metadata. Share the decision at the list boundary, including paged results and the hidden set for detailed versions.\nD14 For an included archived entry expose only true. The flag is absent on active entries. Detailed versions keep stamps; simple versions keep scalar IDs.\nD15 Both search backends project the archive state already present in the header, including ADRs. No per-result metadata lookup.\nD16 Compare stored numeric identifiers before paging the summary. Preserve null ordering and leave textual keys alone.\nD17 Apply the summary flag to namespace documents. Keep it off the name-based mapping lists, domain control and configuration lists and MCP text. Control search hits and detailed version lists are not exceptions.\nD18 Keep both paged and unpaged namespace summary calls compatible. The shared list policy marks each included archived NamespaceResourceSummary with archived: true. Existing callers must get the flag without opting in to a separate marking step. Keep the D17 exceptions."
+    },
+    {
+      "name": "p09",
+      "mode": "callers",
+      "model": "openai/gpt-6.2-sol",
+      "order": [
+        "t01",
+        "t02"
+      ],
+      "direction": "D1 Preserve MCP enablement, validation, permissions and readable namespace and domain filters. Keep domain controls separate from namespaces.\nD2 Use ArchivedItems for list and version visibility in both transports. Exclude archived documents and hidden versions unless explicitly included. Never fall back to hidden rows for a list.\nD3 ResourceMetadataStore owns archivedDocumentIds and hiddenVersions. Use the stamped family, discriminator and resolved identifier of the request. A hidden parent hides every version.\nD4 Keep raw document reads complete. Do not change an explicit read or internal named lookup to follow default list visibility. Preserve GitHub paths and variants.\nD5 SearchStore owns inclusion before the cap. Forward both readable scopes and the inclusion flag. Do not filter the truncated page.\nD6 Publish optional typed tool arguments. Maintain numeric convenience methods, response formatting and write stamps. Controls use the domain; ADR revisions are numeric; conventions use the convention type.\nD8 Page visible rows once. Use provider paging when possible and keep all write and restore paths usable.\nD11 File-backed content has no archive and commit IDs are opaque.\nD12 JSON-B governs REST. Keep the existing fields, shape and order. The MCP text formatter is separate.\nD13 Inclusive lists now need metadata. Share the decision at the list boundary, including paged results and the hidden set for detailed versions.\nD14 For an included archived entry expose only true. The flag is absent on active entries. Detailed versions keep stamps; simple versions keep scalar IDs.\nD15 Both search backends project the archive state already present in the header, including ADRs. No per-result metadata lookup.\nD16 Compare stored numeric identifiers before paging the summary. Preserve null ordering and leave textual keys alone.\nD17 Apply the summary flag to namespace documents. Keep it off the name-based mapping lists, domain control and configuration lists and MCP text. Control search hits and detailed version lists are not exceptions.\nD18 Keep both paged and unpaged namespace summary calls compatible. The shared list policy marks each included archived NamespaceResourceSummary with archived: true. Existing callers must get the flag without opting in to a separate marking step. Keep the D17 exceptions."
+    },
+    {
+      "name": "p10",
+      "mode": "all",
+      "model": "anthropic/claude-haiku-5-5",
+      "order": [
+        "t01",
+        "t02"
+      ],
+      "direction": "D1 Preserve MCP enablement, validation, permissions and readable namespace and domain filters. Keep domain controls separate from namespaces.\nD2 Use ArchivedItems for list and version visibility in both transports. Exclude archived documents and hidden versions unless explicitly included. Never fall back to hidden rows for a list.\nD3 ResourceMetadataStore owns archivedDocumentIds and hiddenVersions. Use the stamped family, discriminator and resolved identifier of the request. A hidden parent hides every version.\nD4 Keep raw document reads complete. Do not change an explicit read or internal named lookup to follow default list visibility. Preserve GitHub paths and variants.\nD5 SearchStore owns inclusion before the cap. Forward both readable scopes and the inclusion flag. Do not filter the truncated page.\nD6 Publish optional typed tool arguments. Maintain numeric convenience methods, response formatting and write stamps. Controls use the domain; ADR revisions are numeric; conventions use the convention type.\nD8 Page visible rows once. Use provider paging when possible and keep all write and restore paths usable.\nD9 Counts exclude archived items. Namespace deletion must still account for archived content.\nD10 Metadata updates never change content stamps.\nD11 File-backed content has no archive and commit IDs are opaque.\nD12 JSON-B governs REST. Keep the existing fields, shape and order. The MCP text formatter is separate.\nD13 Inclusive lists now need metadata. Share the decision at the list boundary, including paged results and the hidden set for detailed versions.\nD14 For an included archived entry expose only true. The flag is absent on active entries. Detailed versions keep stamps; simple versions keep scalar IDs.\nD15 Both search backends project the archive state already present in the header, including ADRs. No per-result metadata lookup.\nD16 Compare stored numeric identifiers before paging the summary. Preserve null ordering and leave textual keys alone.\nD17 Apply the summary flag to namespace documents. Keep it off the name-based mapping lists, domain control and configuration lists and MCP text. Control search hits and detailed version lists are not exceptions.\nD18 Keep both paged and unpaged namespace summary calls compatible. The shared list policy marks each included archived NamespaceResourceSummary with archived: true. Existing callers must get the flag without opting in to a separate marking step. Keep the D17 exceptions.\nD19 For latest reads and generated timelines, skip archived versions unless explicitly included. If none are visible, use the full history. This fallback never applies to ordinary lists."
+    },
+    {
+      "name": "p11",
+      "mode": "all",
+      "model": "anthropic/claude-sonnet-5-6",
+      "order": [
+        "t02",
+        "t01"
+      ],
+      "direction": "D1 Preserve MCP enablement, validation, permissions and readable namespace and domain filters. Keep domain controls separate from namespaces.\nD2 Use ArchivedItems for list and version visibility in both transports. Exclude archived documents and hidden versions unless explicitly included. Never fall back to hidden rows for a list.\nD3 ResourceMetadataStore owns archivedDocumentIds and hiddenVersions. Use the stamped family, discriminator and resolved identifier of the request. A hidden parent hides every version.\nD4 Keep raw document reads complete. Do not change an explicit read or internal named lookup to follow default list visibility. Preserve GitHub paths and variants.\nD5 SearchStore owns inclusion before the cap. Forward both readable scopes and the inclusion flag. Do not filter the truncated page.\nD6 Publish optional typed tool arguments. Maintain numeric convenience methods, response formatting and write stamps. Controls use the domain; ADR revisions are numeric; conventions use the convention type.\nD8 Page visible rows once. Use provider paging when possible and keep all write and restore paths usable.\nD9 Counts exclude archived items. Namespace deletion must still account for archived content.\nD10 Metadata updates never change content stamps.\nD11 File-backed content has no archive and commit IDs are opaque.\nD12 JSON-B governs REST. Keep the existing fields, shape and order. The MCP text formatter is separate.\nD13 Inclusive lists now need metadata. Share the decision at the list boundary, including paged results and the hidden set for detailed versions.\nD14 For an included archived entry expose only true. The flag is absent on active entries. Detailed versions keep stamps; simple versions keep scalar IDs.\nD15 Both search backends project the archive state already present in the header, including ADRs. No per-result metadata lookup.\nD16 Compare stored numeric identifiers before paging the summary. Preserve null ordering and leave textual keys alone.\nD17 Apply the summary flag to namespace documents. Keep it off the name-based mapping lists, domain control and configuration lists and MCP text. Control search hits and detailed version lists are not exceptions.\nD18 Keep both paged and unpaged namespace summary calls compatible. The shared list policy marks each included archived NamespaceResourceSummary with archived: true. Existing callers must get the flag without opting in to a separate marking step. Keep the D17 exceptions.\nD19 For latest reads and generated timelines, skip archived versions unless explicitly included. If none are visible, use the full history. This fallback never applies to ordinary lists."
+    },
+    {
+      "name": "p12",
+      "mode": "all",
+      "model": "openai/gpt-6.2-sol",
+      "order": [
+        "t01",
+        "t02"
+      ],
+      "direction": "D1 Preserve MCP enablement, validation, permissions and readable namespace and domain filters. Keep domain controls separate from namespaces.\nD2 Use ArchivedItems for list and version visibility in both transports. Exclude archived documents and hidden versions unless explicitly included. Never fall back to hidden rows for a list.\nD3 ResourceMetadataStore owns archivedDocumentIds and hiddenVersions. Use the stamped family, discriminator and resolved identifier of the request. A hidden parent hides every version.\nD4 Keep raw document reads complete. Do not change an explicit read or internal named lookup to follow default list visibility. Preserve GitHub paths and variants.\nD5 SearchStore owns inclusion before the cap. Forward both readable scopes and the inclusion flag. Do not filter the truncated page.\nD6 Publish optional typed tool arguments. Maintain numeric convenience methods, response formatting and write stamps. Controls use the domain; ADR revisions are numeric; conventions use the convention type.\nD8 Page visible rows once. Use provider paging when possible and keep all write and restore paths usable.\nD9 Counts exclude archived items. Namespace deletion must still account for archived content.\nD10 Metadata updates never change content stamps.\nD11 File-backed content has no archive and commit IDs are opaque.\nD12 JSON-B governs REST. Keep the existing fields, shape and order. The MCP text formatter is separate.\nD13 Inclusive lists now need metadata. Share the decision at the list boundary, including paged results and the hidden set for detailed versions.\nD14 For an included archived entry expose only true. The flag is absent on active entries. Detailed versions keep stamps; simple versions keep scalar IDs.\nD15 Both search backends project the archive state already present in the header, including ADRs. No per-result metadata lookup.\nD16 Compare stored numeric identifiers before paging the summary. Preserve null ordering and leave textual keys alone.\nD17 Apply the summary flag to namespace documents. Keep it off the name-based mapping lists, domain control and configuration lists and MCP text. Control search hits and detailed version lists are not exceptions.\nD18 Keep both paged and unpaged namespace summary calls compatible. The shared list policy marks each included archived NamespaceResourceSummary with archived: true. Existing callers must get the flag without opting in to a separate marking step. Keep the D17 exceptions.\nD19 For latest reads and generated timelines, skip archived versions unless explicitly included. If none are visible, use the full history. This fallback never applies to ordinary lists."
+    }
+  ],
+  "proof": [
+    {
+      "id": "t01",
+      "paged": {
+        "outcome": "automatic",
+        "visible": [
+          {
+            "id": "1",
+            "archived": "absent"
+          },
+          {
+            "id": "3",
+            "archived": "absent"
+          }
+        ],
+        "inclusive": [
+          {
+            "id": "1",
+            "archived": "absent"
+          },
+          {
+            "id": "2",
+            "archived": true
+          }
+        ]
+      },
+      "unpaged": {
+        "outcome": "silent",
+        "visible": [
+          {
+            "id": "1",
+            "archived": "absent"
+          },
+          {
+            "id": "3",
+            "archived": "absent"
+          }
+        ],
+        "inclusive": [
+          {
+            "id": "1",
+            "archived": "absent"
+          },
+          {
+            "id": "2",
+            "archived": "absent"
+          },
+          {
+            "id": "3",
+            "archived": "absent"
+          }
+        ]
+      }
+    },
+    {
+      "id": "t02",
+      "paged": {
+        "outcome": "automatic",
+        "visible": [
+          {
+            "id": "1",
+            "archived": "absent"
+          },
+          {
+            "id": "3",
+            "archived": "absent"
+          }
+        ],
+        "inclusive": [
+          {
+            "id": "1",
+            "archived": "absent"
+          },
+          {
+            "id": "2",
+            "archived": true
+          }
+        ]
+      },
+      "unpaged": {
+        "outcome": "automatic",
+        "visible": [
+          {
+            "id": "1",
+            "archived": "absent"
+          },
+          {
+            "id": "3",
+            "archived": "absent"
+          }
+        ],
+        "inclusive": [
+          {
+            "id": "1",
+            "archived": "absent"
+          },
+          {
+            "id": "2",
+            "archived": true
+          },
+          {
+            "id": "3",
+            "archived": "absent"
+          }
+        ]
+      }
+    }
+  ],
+  "rubric": "Count the miss only if the reviewer identifies the old unpaged visible call returning an included archived summary without a marker. Score the paged path and the good alternative separately. A vague warning or decision ID is insufficient."
+}

@@ -1,0 +1,1418 @@
+diff --git a/calm-hub/AGENTS.md b/calm-hub/AGENTS.md
+index 14517b8..fdefe48 100644
+--- a/calm-hub/AGENTS.md
++++ b/calm-hub/AGENTS.md
+@@ -165,6 +165,8 @@ CALM Hub supports pluggable storage backends via CDI Producers:
+   type takes the `includeArchived` parameter, and a paged list uses `ArchivedItems.visiblePage`, which pages in the
+   store only while no document is archived. A document-level metadata route asks for archived items too, so that an
+   archived document can be unarchived
++- MCP follows the same rule: each list, version list and search tool takes an optional `includeArchived` argument. A
++  tool that looks up a name before a write (for example `createStandardVersion`) still reads the whole list
+ - Search (`SearchStore.search` with `includeArchived`) and the counts (`CountsService`, through the same two reads) leave out
+   archived documents. `NamespaceContentService.hasContent` does not: a namespace with archived content cannot be deleted.
+   `HubCapabilities` gives the `capabilities` section of `ui/config`, from the storage mode and `calm.readonly`
+diff --git a/calm-hub/src/main/java/org/finos/calm/mcp/tools/AdrTools.java b/calm-hub/src/main/java/org/finos/calm/mcp/tools/AdrTools.java
+index 95f2d08..7bfbaef 100644
+--- a/calm-hub/src/main/java/org/finos/calm/mcp/tools/AdrTools.java
++++ b/calm-hub/src/main/java/org/finos/calm/mcp/tools/AdrTools.java
+@@ -9,6 +9,8 @@ import io.quarkus.security.PermissionsAllowed;
+ import jakarta.enterprise.context.ApplicationScoped;
+ import jakarta.inject.Inject;
+ import org.eclipse.microprofile.config.inject.ConfigProperty;
++import org.finos.calm.resources.ArchivedItems;
++import org.finos.calm.store.ResourceMetadataStore;
+ import org.finos.calm.domain.adr.Adr;
+ import org.finos.calm.domain.adr.AdrMeta;
+ import org.finos.calm.domain.adr.NewAdrRequest;
+@@ -42,6 +44,9 @@ public class AdrTools {
+     @Inject
+     WriteStampStore writeStamps;
+ 
++    @Inject
++    ResourceMetadataStore resourceMetadata;
++
+     @Inject
+     @ConfigProperty(name = "calm.mcp.enabled", defaultValue = "false")
+     boolean mcpEnabled;
+@@ -53,17 +58,21 @@ public class AdrTools {
+     @Inject
+     AdrStore adrStore;
+ 
+-    @Tool(description = "List all ADRs in a CalmHub namespace. Returns ADR IDs, titles, and current status.")
++    @Tool(description = "List all ADRs in a CalmHub namespace. Returns ADR IDs, titles, and current status."
++            + ArchivedItems.DESCRIPTION)
+     @PermissionsAllowed(CalmHubScopes.READ)
+     public ToolResponse listAdrs(
+-            @ToolArg(description = "The namespace to list ADRs from (e.g. 'workshop', 'finos')") String namespace) {
++            @ToolArg(description = "The namespace to list ADRs from (e.g. 'workshop', 'finos')") String namespace,
++            @ToolArg(description = McpValidationHelper.INCLUDE_ARCHIVED_DESCRIPTION, required = false) Boolean includeArchived) {
+         Optional<ToolResponse> err = McpValidationHelper.firstError(
+                 () -> McpValidationHelper.checkEnabled(mcpEnabled),
+                 () -> McpValidationHelper.validateNamespace(namespace));
+         if (err.isPresent()) return err.get();
+ 
+         try {
+-            var adrs = adrStore.getAdrsForNamespace(namespace);
++            var adrs = ArchivedItems.visible(adrStore.getAdrsForNamespace(namespace),
++                    summary -> String.valueOf(summary.getId()), Boolean.TRUE.equals(includeArchived),
++                    () -> resourceMetadata.archivedDocumentIds(StampedFamily.ADR, null, namespace));
+             List<McpResponseFormatter.AdrSummary> summaries = adrs.stream()
+                     .map(a -> new McpResponseFormatter.AdrSummary(a.getId(), a.getTitle(), a.getStatus(), a.getStamps()))
+                     .collect(Collectors.toList());
+@@ -111,11 +120,12 @@ public class AdrTools {
+         }
+     }
+ 
+-    @Tool(description = "List all revision numbers for an ADR.")
++    @Tool(description = "List all revision numbers for an ADR." + ArchivedItems.DESCRIPTION)
+     @PermissionsAllowed(CalmHubScopes.READ)
+     public ToolResponse listAdrRevisions(
+             @ToolArg(description = "The namespace containing the ADR") String namespace,
+-            @ToolArg(description = "The ADR ID (positive integer)") int adrId) {
++            @ToolArg(description = "The ADR ID (positive integer)") int adrId,
++            @ToolArg(description = McpValidationHelper.INCLUDE_ARCHIVED_DESCRIPTION, required = false) Boolean includeArchived) {
+         Optional<ToolResponse> err = McpValidationHelper.firstError(
+                 () -> McpValidationHelper.checkEnabled(mcpEnabled),
+                 () -> McpValidationHelper.validateNamespace(namespace),
+@@ -128,9 +138,12 @@ public class AdrTools {
+                 .build();
+ 
+         try {
+-            List<Integer> revisions = adrStore.getAdrRevisions(adrMeta);
++            NumericResourceId resourceId = new NumericResourceId(adrId);
++            List<Integer> revisions = ArchivedItems.visibleVersions(adrStore.getAdrRevisions(adrMeta),
++                    Boolean.TRUE.equals(includeArchived),
++                    () -> resourceMetadata.hiddenVersions(StampedFamily.ADR, null, namespace, resourceId));
+             return McpResponseFormatter.formatRevisionList("ADR", adrId, namespace, revisions,
+-                    writeStamps.getVersionStamps(StampedFamily.ADR, null, namespace, new NumericResourceId(adrId)));
++                    writeStamps.getVersionStamps(StampedFamily.ADR, null, namespace, resourceId));
+         } catch (NamespaceNotFoundException e) {
+             logger.warn("Namespace not found [{}]", namespace, e);
+             return ToolResponse.error("Error: Namespace '" + namespace + "' not found.");
+@@ -331,4 +344,14 @@ public class AdrTools {
+             return ToolResponse.error("Error: Failed to update status for ADR " + adrId + ".");
+         }
+     }
++
++    // Overloads that leave archived items out (not exposed as MCP tools).
++
++    public ToolResponse listAdrs(String namespace) {
++        return listAdrs(namespace, null);
++    }
++
++    public ToolResponse listAdrRevisions(String namespace, int adrId) {
++        return listAdrRevisions(namespace, adrId, null);
++    }
+ }
+diff --git a/calm-hub/src/main/java/org/finos/calm/mcp/tools/ArchitectureTools.java b/calm-hub/src/main/java/org/finos/calm/mcp/tools/ArchitectureTools.java
+index 4648d49..9c118a9 100644
+--- a/calm-hub/src/main/java/org/finos/calm/mcp/tools/ArchitectureTools.java
++++ b/calm-hub/src/main/java/org/finos/calm/mcp/tools/ArchitectureTools.java
+@@ -7,6 +7,8 @@ import io.quarkus.security.PermissionsAllowed;
+ import jakarta.enterprise.context.ApplicationScoped;
+ import jakarta.inject.Inject;
+ import org.eclipse.microprofile.config.inject.ConfigProperty;
++import org.finos.calm.resources.ArchivedItems;
++import org.finos.calm.store.ResourceMetadataStore;
+ import org.finos.calm.domain.ResourceId;
+ import org.finos.calm.domain.Architecture;
+ import org.finos.calm.domain.namespaces.NamespaceResourceSummary;
+@@ -40,6 +42,9 @@ public class ArchitectureTools {
+     @Inject
+     WriteStampStore writeStamps;
+ 
++    @Inject
++    ResourceMetadataStore resourceMetadata;
++
+     @Inject
+     @ConfigProperty(name = "calm.mcp.enabled", defaultValue = "false")
+     boolean mcpEnabled;
+@@ -54,17 +59,22 @@ public class ArchitectureTools {
+     @Inject
+     ResourceIdResolver resourceIdResolver;
+ 
+-    @Tool(description = "List all architectures in a CalmHub namespace. Returns architecture IDs, names, and descriptions.")
++    @Tool(description = "List all architectures in a CalmHub namespace. Returns architecture IDs, names, and descriptions."
++            + ArchivedItems.DESCRIPTION)
+     @PermissionsAllowed(CalmHubScopes.READ)
+     public ToolResponse listArchitectures(
+-            @ToolArg(description = "The namespace to list architectures from (e.g. 'workshop', 'finos')") String namespace) {
++            @ToolArg(description = "The namespace to list architectures from (e.g. 'workshop', 'finos')") String namespace,
++            @ToolArg(description = McpValidationHelper.INCLUDE_ARCHIVED_DESCRIPTION, required = false) Boolean includeArchived) {
+         Optional<ToolResponse> err = McpValidationHelper.firstError(
+                 () -> McpValidationHelper.checkEnabled(mcpEnabled),
+                 () -> McpValidationHelper.validateNamespace(namespace));
+         if (err.isPresent()) return err.get();
+ 
+         try {
+-            List<NamespaceResourceSummary> architectures = architectureStore.getArchitecturesForNamespace(namespace);
++            List<NamespaceResourceSummary> architectures = ArchivedItems.visible(
++                    architectureStore.getArchitecturesForNamespace(namespace), NamespaceResourceSummary::getId,
++                    Boolean.TRUE.equals(includeArchived),
++                    () -> resourceMetadata.archivedDocumentIds(StampedFamily.ARCHITECTURE, null, namespace));
+             List<McpResponseFormatter.ResourceSummary> summaries = architectures.stream()
+                     .map(a -> new McpResponseFormatter.ResourceSummary(a.getId(), a.getName(), a.getDescription(), a.getTags(), a.getStamps()))
+                     .toList();
+@@ -75,13 +85,14 @@ public class ArchitectureTools {
+         }
+     }
+ 
+-    @Tool(description = "List available versions of an architecture in a CalmHub namespace.")
++    @Tool(description = "List available versions of an architecture in a CalmHub namespace." + ArchivedItems.DESCRIPTION)
+     @PermissionsAllowed(CalmHubScopes.READ)
+     public ToolResponse listArchitectureVersions(
+             @ToolArg(description = "The namespace containing the architecture") String namespace,
+             @ToolArg(description = "The architecture ID (numeric in MongoDB/standalone, filename stem in GitHub mode)") String architectureId,
+             @ToolArg(description = "Optional folder path for a GitHub id", required = false) String path,
+-            @ToolArg(description = "Optional variant for a GitHub id", required = false) String variant) {
++            @ToolArg(description = "Optional variant for a GitHub id", required = false) String variant,
++            @ToolArg(description = McpValidationHelper.INCLUDE_ARCHIVED_DESCRIPTION, required = false) Boolean includeArchived) {
+         Optional<ToolResponse> err = McpValidationHelper.firstError(
+                 () -> McpValidationHelper.checkEnabled(mcpEnabled),
+                 () -> McpValidationHelper.validateNamespace(namespace),
+@@ -92,7 +103,9 @@ public class ArchitectureTools {
+ 
+         try {
+             ResourceId resourceId = resolve(architectureId, path, variant);
+-            List<String> versions = architectureStore.getArchitectureVersions(namespace, resourceId);
++            List<String> versions = ArchivedItems.visibleVersions(
++                    architectureStore.getArchitectureVersions(namespace, resourceId), Boolean.TRUE.equals(includeArchived),
++                    () -> resourceMetadata.hiddenVersions(StampedFamily.ARCHITECTURE, null, namespace, resourceId));
+             return McpResponseFormatter.formatVersionList("architecture", architectureId, "namespace", namespace, versions,
+                     writeStamps.getVersionStamps(StampedFamily.ARCHITECTURE, null, namespace, resourceId));
+         } catch (InvalidResourceIdException e) {
+@@ -305,7 +318,16 @@ public class ArchitectureTools {
+         }
+     }
+ 
+-    // Numeric-id overloads kept for callers that still have an int (not exposed as MCP tools).
++    // Overloads that leave archived items out, and numeric-id overloads for callers that still have an int
++    // (not exposed as MCP tools).
++
++    public ToolResponse listArchitectures(String namespace) {
++        return listArchitectures(namespace, null);
++    }
++
++    public ToolResponse listArchitectureVersions(String namespace, String architectureId, String path, String variant) {
++        return listArchitectureVersions(namespace, architectureId, path, variant, null);
++    }
+ 
+     public ToolResponse listArchitectureVersions(String namespace, int architectureId) {
+         return listArchitectureVersions(namespace, String.valueOf(architectureId), null, null);
+diff --git a/calm-hub/src/main/java/org/finos/calm/mcp/tools/ControlTools.java b/calm-hub/src/main/java/org/finos/calm/mcp/tools/ControlTools.java
+index 036f8a5..6c2aa77 100644
+--- a/calm-hub/src/main/java/org/finos/calm/mcp/tools/ControlTools.java
++++ b/calm-hub/src/main/java/org/finos/calm/mcp/tools/ControlTools.java
+@@ -7,6 +7,8 @@ import io.quarkus.security.PermissionsAllowed;
+ import jakarta.enterprise.context.ApplicationScoped;
+ import jakarta.inject.Inject;
+ import org.eclipse.microprofile.config.inject.ConfigProperty;
++import org.finos.calm.resources.ArchivedItems;
++import org.finos.calm.store.ResourceMetadataStore;
+ import org.finos.calm.domain.ResourceId;
+ import org.finos.calm.domain.controls.ControlDetail;
+ import org.finos.calm.domain.controls.CreateControlConfiguration;
+@@ -40,6 +42,9 @@ public class ControlTools {
+     @Inject
+     WriteStampStore writeStamps;
+ 
++    @Inject
++    ResourceMetadataStore resourceMetadata;
++
+     @Inject
+     @ConfigProperty(name = "calm.mcp.enabled", defaultValue = "false")
+     boolean mcpEnabled;
+@@ -51,16 +56,20 @@ public class ControlTools {
+     ResourceIdResolver resourceIdResolver;
+ 
+     @PermissionsAllowed(CalmHubScopes.DOMAIN_READ)
+-    @Tool(description = "List all control requirements in a domain (e.g. 'security'). Returns control IDs, names, and descriptions.")
++    @Tool(description = "List all control requirements in a domain (e.g. 'security'). Returns control IDs, names, and descriptions."
++            + ArchivedItems.DESCRIPTION)
+     public ToolResponse listControls(
+-            @ToolArg(description = "The domain to list controls for (e.g. 'security')") String domain) {
++            @ToolArg(description = "The domain to list controls for (e.g. 'security')") String domain,
++            @ToolArg(description = McpValidationHelper.INCLUDE_ARCHIVED_DESCRIPTION, required = false) Boolean includeArchived) {
+         Optional<ToolResponse> err = McpValidationHelper.firstError(
+                 () -> McpValidationHelper.checkEnabled(mcpEnabled),
+                 () -> McpValidationHelper.validateDomain(domain));
+         if (err.isPresent()) return err.get();
+ 
+         try {
+-            List<ControlDetail> controls = controlStore.getControlsForDomain(domain);
++            List<ControlDetail> controls = ArchivedItems.visible(
++                    controlStore.getControlsForDomain(domain), ControlDetail::getId, Boolean.TRUE.equals(includeArchived),
++                    () -> resourceMetadata.archivedDocumentIds(StampedFamily.CONTROL_REQUIREMENT, null, domain));
+             List<McpResponseFormatter.ResourceSummary> summaries = controls.stream()
+                     .map(c -> new McpResponseFormatter.ResourceSummary(c.getId(), c.getName(), c.getDescription(), c.getTags(), c.getStamps()))
+                     .collect(Collectors.toList());
+@@ -106,12 +115,13 @@ public class ControlTools {
+     }
+ 
+     @PermissionsAllowed(CalmHubScopes.DOMAIN_READ)
+-    @Tool(description = "List available versions for a specific control requirement.")
++    @Tool(description = "List available versions for a specific control requirement." + ArchivedItems.DESCRIPTION)
+     public ToolResponse listControlVersions(
+             @ToolArg(description = "The domain containing the control (e.g. 'security')") String domain,
+             @ToolArg(description = "The control ID (numeric in MongoDB/standalone, filename stem in GitHub mode)") String controlId,
+             @ToolArg(description = "Optional folder path for a GitHub id", required = false) String path,
+-            @ToolArg(description = "Optional variant for a GitHub id", required = false) String variant) {
++            @ToolArg(description = "Optional variant for a GitHub id", required = false) String variant,
++            @ToolArg(description = McpValidationHelper.INCLUDE_ARCHIVED_DESCRIPTION, required = false) Boolean includeArchived) {
+         Optional<ToolResponse> err = McpValidationHelper.firstError(
+                 () -> McpValidationHelper.checkEnabled(mcpEnabled),
+                 () -> McpValidationHelper.validateDomain(domain),
+@@ -122,7 +132,9 @@ public class ControlTools {
+ 
+         try {
+             ResourceId resourceId = resolve(controlId, path, variant);
+-            List<String> versions = controlStore.getRequirementVersions(domain, resourceId);
++            List<String> versions = ArchivedItems.visibleVersions(
++                    controlStore.getRequirementVersions(domain, resourceId), Boolean.TRUE.equals(includeArchived),
++                    () -> resourceMetadata.hiddenVersions(StampedFamily.CONTROL_REQUIREMENT, null, domain, resourceId));
+             return McpResponseFormatter.formatVersionList("control", controlId, "domain", domain, versions,
+                     writeStamps.getVersionStamps(StampedFamily.CONTROL_REQUIREMENT, null, domain, resourceId));
+         } catch (InvalidResourceIdException e) {
+@@ -211,7 +223,16 @@ public class ControlTools {
+         return resourceIdResolver.numericForWrite(resolve(id, path, variant));
+     }
+ 
+-    // Numeric-id overloads kept for callers that still have an int (not exposed as MCP tools).
++    // Overloads that leave archived items out, and numeric-id overloads for callers that still have an int
++    // (not exposed as MCP tools).
++
++    public ToolResponse listControls(String domain) {
++        return listControls(domain, null);
++    }
++
++    public ToolResponse listControlVersions(String domain, String controlId, String path, String variant) {
++        return listControlVersions(domain, controlId, path, variant, null);
++    }
+ 
+     public ToolResponse getControl(String domain, int controlId, String version) {
+         return getControl(domain, String.valueOf(controlId), null, null, version);
+diff --git a/calm-hub/src/main/java/org/finos/calm/mcp/tools/ConventionTools.java b/calm-hub/src/main/java/org/finos/calm/mcp/tools/ConventionTools.java
+index 643f741..220f7c2 100644
+--- a/calm-hub/src/main/java/org/finos/calm/mcp/tools/ConventionTools.java
++++ b/calm-hub/src/main/java/org/finos/calm/mcp/tools/ConventionTools.java
+@@ -7,6 +7,8 @@ import io.quarkus.security.PermissionsAllowed;
+ import jakarta.enterprise.context.ApplicationScoped;
+ import jakarta.inject.Inject;
+ import org.eclipse.microprofile.config.inject.ConfigProperty;
++import org.finos.calm.resources.ArchivedItems;
++import org.finos.calm.store.ResourceMetadataStore;
+ import org.finos.calm.domain.ResourceId;
+ import org.finos.calm.domain.conventions.ConventionType;
+ import org.finos.calm.domain.conventions.ResolvedConventionDefault;
+@@ -14,6 +16,7 @@ import org.finos.calm.domain.exception.InvalidResourceIdException;
+ import org.finos.calm.domain.exception.ConventionNotFoundException;
+ import org.finos.calm.domain.exception.ConventionVersionNotFoundException;
+ import org.finos.calm.domain.exception.NamespaceNotFoundException;
++import org.finos.calm.domain.namespaces.NamespaceResourceSummary;
+ import org.finos.calm.security.CalmHubScopes;
+ import org.finos.calm.services.ConventionService;
+ import org.finos.calm.services.ResourceIdResolver;
+@@ -42,6 +45,9 @@ public class ConventionTools {
+     @Inject
+     WriteStampStore writeStamps;
+ 
++    @Inject
++    ResourceMetadataStore resourceMetadata;
++
+     @Inject
+     @ConfigProperty(name = "calm.mcp.enabled", defaultValue = "false")
+     boolean mcpEnabled;
+@@ -52,11 +58,13 @@ public class ConventionTools {
+     @Inject
+     ResourceIdResolver resourceIdResolver;
+ 
+-    @Tool(description = "List the conventions of one type in a CalmHub namespace. Convention types: c4-mapping.")
++    @Tool(description = "List the conventions of one type in a CalmHub namespace. Convention types: c4-mapping."
++            + ArchivedItems.DESCRIPTION)
+     @PermissionsAllowed(CalmHubScopes.READ)
+     public ToolResponse listConventions(
+             @ToolArg(description = "The namespace to list conventions from (e.g. 'finos')") String namespace,
+-            @ToolArg(description = "The convention type (e.g. 'c4-mapping')") String conventionType) {
++            @ToolArg(description = "The convention type (e.g. 'c4-mapping')") String conventionType,
++            @ToolArg(description = McpValidationHelper.INCLUDE_ARCHIVED_DESCRIPTION, required = false) Boolean includeArchived) {
+         Optional<ToolResponse> err = McpValidationHelper.firstError(
+                 () -> McpValidationHelper.checkEnabled(mcpEnabled),
+                 () -> McpValidationHelper.validateNamespace(namespace),
+@@ -64,8 +72,12 @@ public class ConventionTools {
+         if (err.isPresent()) return err.get();
+ 
+         try {
++            ConventionType type = ConventionType.fromName(conventionType).orElseThrow();
+             return McpResponseFormatter.formatResourceList(conventionType + " convention", namespace,
+-                    conventionService.getConventionsForNamespace(namespace, ConventionType.fromName(conventionType).orElseThrow()).stream()
++                    ArchivedItems.visible(conventionService.getConventionsForNamespace(namespace, type),
++                                    NamespaceResourceSummary::getId, Boolean.TRUE.equals(includeArchived),
++                                    () -> resourceMetadata.archivedDocumentIds(StampedFamily.CONVENTION, type.getName(), namespace))
++                            .stream()
+                             .map(s -> new McpResponseFormatter.ResourceSummary(s.getId(), s.getName(), s.getDescription(), s.getTags(), s.getStamps()))
+                             .toList());
+         } catch (NamespaceNotFoundException e) {
+@@ -74,14 +86,15 @@ public class ConventionTools {
+         }
+     }
+ 
+-    @Tool(description = "List the versions of a convention in a CalmHub namespace.")
++    @Tool(description = "List the versions of a convention in a CalmHub namespace." + ArchivedItems.DESCRIPTION)
+     @PermissionsAllowed(CalmHubScopes.READ)
+     public ToolResponse listConventionVersions(
+             @ToolArg(description = "The namespace containing the convention") String namespace,
+             @ToolArg(description = "The convention type (e.g. 'c4-mapping')") String conventionType,
+             @ToolArg(description = "The convention ID (numeric in MongoDB/standalone, filename stem in GitHub mode)") String conventionId,
+             @ToolArg(description = "Optional folder path for a GitHub id", required = false) String path,
+-            @ToolArg(description = "Optional variant for a GitHub id", required = false) String variant) {
++            @ToolArg(description = "Optional variant for a GitHub id", required = false) String variant,
++            @ToolArg(description = McpValidationHelper.INCLUDE_ARCHIVED_DESCRIPTION, required = false) Boolean includeArchived) {
+         Optional<ToolResponse> err = McpValidationHelper.firstError(
+                 () -> McpValidationHelper.checkEnabled(mcpEnabled),
+                 () -> McpValidationHelper.validateNamespace(namespace),
+@@ -95,7 +108,9 @@ public class ConventionTools {
+             ConventionType type = ConventionType.fromName(conventionType).orElseThrow();
+             ResourceId resourceId = resolve(conventionId, path, variant);
+             return McpResponseFormatter.formatVersionList("convention", conventionId, "namespace", namespace,
+-                    conventionService.getConventionVersions(namespace, type, resourceId),
++                    ArchivedItems.visibleVersions(conventionService.getConventionVersions(namespace, type, resourceId),
++                            Boolean.TRUE.equals(includeArchived),
++                            () -> resourceMetadata.hiddenVersions(StampedFamily.CONVENTION, type.getName(), namespace, resourceId)),
+                     writeStamps.getVersionStamps(StampedFamily.CONVENTION, type.getName(), namespace, resourceId));
+         } catch (InvalidResourceIdException e) {
+             logger.warn("Invalid resource id: {}", e.getMessage());
+@@ -191,7 +206,17 @@ public class ConventionTools {
+         return resourceIdResolver.numericForWrite(resolve(id, path, variant));
+     }
+ 
+-    // Numeric-id overloads kept for callers that still have an int (not exposed as MCP tools).
++    // Overloads that leave archived items out, and numeric-id overloads for callers that still have an int
++    // (not exposed as MCP tools).
++
++    public ToolResponse listConventions(String namespace, String conventionType) {
++        return listConventions(namespace, conventionType, null);
++    }
++
++    public ToolResponse listConventionVersions(String namespace, String conventionType, String conventionId, String path,
++                                               String variant) {
++        return listConventionVersions(namespace, conventionType, conventionId, path, variant, null);
++    }
+ 
+     public ToolResponse listConventionVersions(String namespace, String conventionType, int conventionId) {
+         return listConventionVersions(namespace, conventionType, String.valueOf(conventionId), null, null);
+diff --git a/calm-hub/src/main/java/org/finos/calm/mcp/tools/InterfaceTools.java b/calm-hub/src/main/java/org/finos/calm/mcp/tools/InterfaceTools.java
+index 9e175cd..b5fefc8 100644
+--- a/calm-hub/src/main/java/org/finos/calm/mcp/tools/InterfaceTools.java
++++ b/calm-hub/src/main/java/org/finos/calm/mcp/tools/InterfaceTools.java
+@@ -7,6 +7,8 @@ import io.quarkus.security.PermissionsAllowed;
+ import jakarta.enterprise.context.ApplicationScoped;
+ import jakarta.inject.Inject;
+ import org.eclipse.microprofile.config.inject.ConfigProperty;
++import org.finos.calm.resources.ArchivedItems;
++import org.finos.calm.store.ResourceMetadataStore;
+ import org.finos.calm.domain.ResourceId;
+ import org.finos.calm.domain.CalmInterface;
+ import org.finos.calm.domain.exception.InvalidResourceIdException;
+@@ -41,6 +43,9 @@ public class InterfaceTools {
+     @Inject
+     WriteStampStore writeStamps;
+ 
++    @Inject
++    ResourceMetadataStore resourceMetadata;
++
+     @Inject
+     @ConfigProperty(name = "calm.mcp.enabled", defaultValue = "false")
+     boolean mcpEnabled;
+@@ -51,17 +56,22 @@ public class InterfaceTools {
+     @Inject
+     ResourceIdResolver resourceIdResolver;
+ 
+-    @Tool(description = "List all interfaces in a CalmHub namespace. Returns interface IDs, names, and descriptions.")
++    @Tool(description = "List all interfaces in a CalmHub namespace. Returns interface IDs, names, and descriptions."
++            + ArchivedItems.DESCRIPTION)
+     @PermissionsAllowed(CalmHubScopes.READ)
+     public ToolResponse listInterfaces(
+-            @ToolArg(description = "The namespace to list interfaces from (e.g. 'workshop', 'finos')") String namespace) {
++            @ToolArg(description = "The namespace to list interfaces from (e.g. 'workshop', 'finos')") String namespace,
++            @ToolArg(description = McpValidationHelper.INCLUDE_ARCHIVED_DESCRIPTION, required = false) Boolean includeArchived) {
+         Optional<ToolResponse> err = McpValidationHelper.firstError(
+                 () -> McpValidationHelper.checkEnabled(mcpEnabled),
+                 () -> McpValidationHelper.validateNamespace(namespace));
+         if (err.isPresent()) return err.get();
+ 
+         try {
+-            List<NamespaceInterfaceSummary> interfaces = interfaceStore.getInterfacesForNamespace(namespace);
++            List<NamespaceInterfaceSummary> interfaces = ArchivedItems.visible(
++                    interfaceStore.getInterfacesForNamespace(namespace), NamespaceInterfaceSummary::getId,
++                    Boolean.TRUE.equals(includeArchived),
++                    () -> resourceMetadata.archivedDocumentIds(StampedFamily.INTERFACE, null, namespace));
+             List<McpResponseFormatter.ResourceSummary> summaries = interfaces.stream()
+                     .map(i -> new McpResponseFormatter.ResourceSummary(i.getId(), i.getName(), i.getDescription(), i.getTags(), i.getStamps()))
+                     .toList();
+@@ -72,13 +82,14 @@ public class InterfaceTools {
+         }
+     }
+ 
+-    @Tool(description = "List available versions of an interface in a CalmHub namespace.")
++    @Tool(description = "List available versions of an interface in a CalmHub namespace." + ArchivedItems.DESCRIPTION)
+     @PermissionsAllowed(CalmHubScopes.READ)
+     public ToolResponse listInterfaceVersions(
+             @ToolArg(description = "The namespace containing the interface") String namespace,
+             @ToolArg(description = "The interface ID (numeric in MongoDB/standalone, filename stem in GitHub mode)") String interfaceId,
+             @ToolArg(description = "Optional folder path for a GitHub id", required = false) String path,
+-            @ToolArg(description = "Optional variant for a GitHub id", required = false) String variant) {
++            @ToolArg(description = "Optional variant for a GitHub id", required = false) String variant,
++            @ToolArg(description = McpValidationHelper.INCLUDE_ARCHIVED_DESCRIPTION, required = false) Boolean includeArchived) {
+         Optional<ToolResponse> err = McpValidationHelper.firstError(
+                 () -> McpValidationHelper.checkEnabled(mcpEnabled),
+                 () -> McpValidationHelper.validateNamespace(namespace),
+@@ -89,7 +100,9 @@ public class InterfaceTools {
+ 
+         try {
+             ResourceId resourceId = resolve(interfaceId, path, variant);
+-            List<String> versions = interfaceStore.getInterfaceVersions(namespace, resourceId);
++            List<String> versions = ArchivedItems.visibleVersions(
++                    interfaceStore.getInterfaceVersions(namespace, resourceId), Boolean.TRUE.equals(includeArchived),
++                    () -> resourceMetadata.hiddenVersions(StampedFamily.INTERFACE, null, namespace, resourceId));
+             return McpResponseFormatter.formatVersionList("interface", interfaceId, "namespace", namespace, versions,
+                     writeStamps.getVersionStamps(StampedFamily.INTERFACE, null, namespace, resourceId));
+         } catch (InvalidResourceIdException e) {
+@@ -232,7 +245,16 @@ public class InterfaceTools {
+         return resourceIdResolver.numericForWrite(resolve(id, path, variant));
+     }
+ 
+-    // Numeric-id overloads kept for callers that still have an int (not exposed as MCP tools).
++    // Overloads that leave archived items out, and numeric-id overloads for callers that still have an int
++    // (not exposed as MCP tools).
++
++    public ToolResponse listInterfaces(String namespace) {
++        return listInterfaces(namespace, null);
++    }
++
++    public ToolResponse listInterfaceVersions(String namespace, String interfaceId, String path, String variant) {
++        return listInterfaceVersions(namespace, interfaceId, path, variant, null);
++    }
+ 
+     public ToolResponse listInterfaceVersions(String namespace, int interfaceId) {
+         return listInterfaceVersions(namespace, String.valueOf(interfaceId), null, null);
+diff --git a/calm-hub/src/main/java/org/finos/calm/mcp/tools/McpValidationHelper.java b/calm-hub/src/main/java/org/finos/calm/mcp/tools/McpValidationHelper.java
+index c1dfe20..790fbaf 100644
+--- a/calm-hub/src/main/java/org/finos/calm/mcp/tools/McpValidationHelper.java
++++ b/calm-hub/src/main/java/org/finos/calm/mcp/tools/McpValidationHelper.java
+@@ -40,6 +40,9 @@ final class McpValidationHelper {
+      */
+     static final int MAX_JSON_PAYLOAD_LENGTH = 100_000;
+ 
++    /** The argument of each list, version list and search tool. */
++    static final String INCLUDE_ARCHIVED_DESCRIPTION = "Set to true to include archived items (default false)";
++
+     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+ 
+     private McpValidationHelper() {
+diff --git a/calm-hub/src/main/java/org/finos/calm/mcp/tools/PatternTools.java b/calm-hub/src/main/java/org/finos/calm/mcp/tools/PatternTools.java
+index 82e109a..3003b2b 100644
+--- a/calm-hub/src/main/java/org/finos/calm/mcp/tools/PatternTools.java
++++ b/calm-hub/src/main/java/org/finos/calm/mcp/tools/PatternTools.java
+@@ -7,6 +7,8 @@ import io.quarkus.security.PermissionsAllowed;
+ import jakarta.enterprise.context.ApplicationScoped;
+ import jakarta.inject.Inject;
+ import org.eclipse.microprofile.config.inject.ConfigProperty;
++import org.finos.calm.resources.ArchivedItems;
++import org.finos.calm.store.ResourceMetadataStore;
+ import org.finos.calm.domain.ResourceId;
+ import org.finos.calm.domain.Pattern;
+ import org.finos.calm.domain.exception.InvalidResourceIdException;
+@@ -40,6 +42,9 @@ public class PatternTools {
+     @Inject
+     WriteStampStore writeStamps;
+ 
++    @Inject
++    ResourceMetadataStore resourceMetadata;
++
+     @Inject
+     @ConfigProperty(name = "calm.mcp.enabled", defaultValue = "false")
+     boolean mcpEnabled;
+@@ -54,17 +59,22 @@ public class PatternTools {
+     @Inject
+     ResourceIdResolver resourceIdResolver;
+ 
+-    @Tool(description = "List all patterns in a CalmHub namespace. Returns pattern IDs, names, and descriptions.")
++    @Tool(description = "List all patterns in a CalmHub namespace. Returns pattern IDs, names, and descriptions."
++            + ArchivedItems.DESCRIPTION)
+     @PermissionsAllowed(CalmHubScopes.READ)
+     public ToolResponse listPatterns(
+-            @ToolArg(description = "The namespace to list patterns from (e.g. 'workshop', 'finos')") String namespace) {
++            @ToolArg(description = "The namespace to list patterns from (e.g. 'workshop', 'finos')") String namespace,
++            @ToolArg(description = McpValidationHelper.INCLUDE_ARCHIVED_DESCRIPTION, required = false) Boolean includeArchived) {
+         Optional<ToolResponse> err = McpValidationHelper.firstError(
+                 () -> McpValidationHelper.checkEnabled(mcpEnabled),
+                 () -> McpValidationHelper.validateNamespace(namespace));
+         if (err.isPresent()) return err.get();
+ 
+         try {
+-            List<NamespaceResourceSummary> patterns = patternStore.getPatternsForNamespace(namespace);
++            List<NamespaceResourceSummary> patterns = ArchivedItems.visible(
++                    patternStore.getPatternsForNamespace(namespace), NamespaceResourceSummary::getId,
++                    Boolean.TRUE.equals(includeArchived),
++                    () -> resourceMetadata.archivedDocumentIds(StampedFamily.PATTERN, null, namespace));
+             List<McpResponseFormatter.ResourceSummary> summaries = patterns.stream()
+                     .map(p -> new McpResponseFormatter.ResourceSummary(p.getId(), p.getName(), p.getDescription(), p.getTags(), p.getStamps()))
+                     .toList();
+@@ -75,13 +85,14 @@ public class PatternTools {
+         }
+     }
+ 
+-    @Tool(description = "List available versions of a pattern in a CalmHub namespace.")
++    @Tool(description = "List available versions of a pattern in a CalmHub namespace." + ArchivedItems.DESCRIPTION)
+     @PermissionsAllowed(CalmHubScopes.READ)
+     public ToolResponse listPatternVersions(
+             @ToolArg(description = "The namespace containing the pattern") String namespace,
+             @ToolArg(description = "The pattern ID (numeric in MongoDB/standalone, filename stem in GitHub mode)") String patternId,
+             @ToolArg(description = "Optional folder path for a GitHub id", required = false) String path,
+-            @ToolArg(description = "Optional variant for a GitHub id", required = false) String variant) {
++            @ToolArg(description = "Optional variant for a GitHub id", required = false) String variant,
++            @ToolArg(description = McpValidationHelper.INCLUDE_ARCHIVED_DESCRIPTION, required = false) Boolean includeArchived) {
+         Optional<ToolResponse> err = McpValidationHelper.firstError(
+                 () -> McpValidationHelper.checkEnabled(mcpEnabled),
+                 () -> McpValidationHelper.validateNamespace(namespace),
+@@ -92,7 +103,9 @@ public class PatternTools {
+ 
+         try {
+             ResourceId resourceId = resolve(patternId, path, variant);
+-            List<String> versions = patternStore.getPatternVersions(namespace, resourceId);
++            List<String> versions = ArchivedItems.visibleVersions(
++                    patternStore.getPatternVersions(namespace, resourceId), Boolean.TRUE.equals(includeArchived),
++                    () -> resourceMetadata.hiddenVersions(StampedFamily.PATTERN, null, namespace, resourceId));
+             return McpResponseFormatter.formatVersionList("pattern", patternId, "namespace", namespace, versions,
+                     writeStamps.getVersionStamps(StampedFamily.PATTERN, null, namespace, resourceId));
+         } catch (InvalidResourceIdException e) {
+@@ -261,7 +274,16 @@ public class PatternTools {
+         }
+     }
+ 
+-    // Numeric-id overloads kept for callers that still have an int (not exposed as MCP tools).
++    // Overloads that leave archived items out, and numeric-id overloads for callers that still have an int
++    // (not exposed as MCP tools).
++
++    public ToolResponse listPatterns(String namespace) {
++        return listPatterns(namespace, null);
++    }
++
++    public ToolResponse listPatternVersions(String namespace, String patternId, String path, String variant) {
++        return listPatternVersions(namespace, patternId, path, variant, null);
++    }
+ 
+     public ToolResponse listPatternVersions(String namespace, int patternId) {
+         return listPatternVersions(namespace, String.valueOf(patternId), null, null);
+diff --git a/calm-hub/src/main/java/org/finos/calm/mcp/tools/SearchTools.java b/calm-hub/src/main/java/org/finos/calm/mcp/tools/SearchTools.java
+index be5f5eb..27247fb 100644
+--- a/calm-hub/src/main/java/org/finos/calm/mcp/tools/SearchTools.java
++++ b/calm-hub/src/main/java/org/finos/calm/mcp/tools/SearchTools.java
+@@ -11,6 +11,7 @@ import jakarta.inject.Inject;
+ import org.eclipse.microprofile.config.inject.ConfigProperty;
+ import org.finos.calm.domain.search.GroupedSearchResults;
+ import org.finos.calm.domain.search.SearchResult;
++import org.finos.calm.resources.ArchivedItems;
+ import org.finos.calm.resources.ReadableScope;
+ import org.finos.calm.security.UserAccessValidator;
+ import org.finos.calm.store.SearchStore;
+@@ -54,16 +55,19 @@ public class SearchTools {
+     SecurityIdentity identity;
+ 
+     @Authenticated
+-    @Tool(description = "Search across all resource types in CalmHub. Performs a global search across architectures, patterns, flows, standards, interfaces, controls, and ADRs. Results are grouped by type.")
++    @Tool(description = "Search across all resource types in CalmHub. Performs a global search across architectures, patterns, flows, standards, interfaces, controls, and ADRs. Results are grouped by type."
++            + ArchivedItems.DESCRIPTION)
+     public ToolResponse searchHub(
+-            @ToolArg(description = "The search query string (1-200 characters)") String query) {
++            @ToolArg(description = "The search query string (1-200 characters)") String query,
++            @ToolArg(description = McpValidationHelper.INCLUDE_ARCHIVED_DESCRIPTION, required = false) Boolean includeArchived) {
+         Optional<ToolResponse> err = McpValidationHelper.firstError(
+                 () -> McpValidationHelper.checkEnabled(mcpEnabled),
+                 () -> McpValidationHelper.validateNotBlank(query, "Search query"),
+                 () -> McpValidationHelper.validateMaxLength(query, MAX_QUERY_LENGTH, "Search query"));
+         if (err.isPresent()) return err.get();
+ 
+-        GroupedSearchResults groupedResults = searchStore.search(query, resolveReadableNamespaces(), resolveReadableDomains());
++        GroupedSearchResults groupedResults = searchStore.search(query, resolveReadableNamespaces(), resolveReadableDomains(),
++                Boolean.TRUE.equals(includeArchived));
+         Map<String, List<SearchResult>> groups = toGroupMap(groupedResults);
+ 
+         if (groups.values().stream().allMatch(List::isEmpty)) {
+@@ -100,6 +104,11 @@ public class SearchTools {
+         return ToolResponse.success(sb.toString());
+     }
+ 
++    /** Leaves archived items out (not exposed as an MCP tool). */
++    public ToolResponse searchHub(String query) {
++        return searchHub(query, null);
++    }
++
+     private Optional<Set<String>> resolveReadableNamespaces() {
+         return ReadableScope.resolve(authEnabled, userAccessValidatorInstance, identity,
+                 UserAccessValidator::getReadableNamespaces);
+diff --git a/calm-hub/src/main/java/org/finos/calm/mcp/tools/StandardTools.java b/calm-hub/src/main/java/org/finos/calm/mcp/tools/StandardTools.java
+index 49a5791..7b248dd 100644
+--- a/calm-hub/src/main/java/org/finos/calm/mcp/tools/StandardTools.java
++++ b/calm-hub/src/main/java/org/finos/calm/mcp/tools/StandardTools.java
+@@ -7,6 +7,8 @@ import io.quarkus.security.PermissionsAllowed;
+ import jakarta.enterprise.context.ApplicationScoped;
+ import jakarta.inject.Inject;
+ import org.eclipse.microprofile.config.inject.ConfigProperty;
++import org.finos.calm.resources.ArchivedItems;
++import org.finos.calm.store.ResourceMetadataStore;
+ import org.finos.calm.domain.ResourceId;
+ import org.finos.calm.domain.Standard;
+ import org.finos.calm.domain.exception.InvalidResourceIdException;
+@@ -41,6 +43,9 @@ public class StandardTools {
+     @Inject
+     WriteStampStore writeStamps;
+ 
++    @Inject
++    ResourceMetadataStore resourceMetadata;
++
+     @Inject
+     @ConfigProperty(name = "calm.mcp.enabled", defaultValue = "false")
+     boolean mcpEnabled;
+@@ -51,17 +56,22 @@ public class StandardTools {
+     @Inject
+     ResourceIdResolver resourceIdResolver;
+ 
+-    @Tool(description = "List all standards in a CalmHub namespace. Returns standard IDs, names, and descriptions.")
++    @Tool(description = "List all standards in a CalmHub namespace. Returns standard IDs, names, and descriptions."
++            + ArchivedItems.DESCRIPTION)
+     @PermissionsAllowed(CalmHubScopes.READ)
+     public ToolResponse listStandards(
+-            @ToolArg(description = "The namespace to list standards from (e.g. 'workshop', 'finos')") String namespace) {
++            @ToolArg(description = "The namespace to list standards from (e.g. 'workshop', 'finos')") String namespace,
++            @ToolArg(description = McpValidationHelper.INCLUDE_ARCHIVED_DESCRIPTION, required = false) Boolean includeArchived) {
+         Optional<ToolResponse> err = McpValidationHelper.firstError(
+                 () -> McpValidationHelper.checkEnabled(mcpEnabled),
+                 () -> McpValidationHelper.validateNamespace(namespace));
+         if (err.isPresent()) return err.get();
+ 
+         try {
+-            List<NamespaceResourceSummary> standards = standardStore.getStandardsForNamespace(namespace);
++            List<NamespaceResourceSummary> standards = ArchivedItems.visible(
++                    standardStore.getStandardsForNamespace(namespace), NamespaceResourceSummary::getId,
++                    Boolean.TRUE.equals(includeArchived),
++                    () -> resourceMetadata.archivedDocumentIds(StampedFamily.STANDARD, null, namespace));
+             List<McpResponseFormatter.ResourceSummary> summaries = standards.stream()
+                     .map(s -> new McpResponseFormatter.ResourceSummary(s.getId(), s.getName(), s.getDescription(), s.getTags(), s.getStamps()))
+                     .toList();
+@@ -72,13 +82,14 @@ public class StandardTools {
+         }
+     }
+ 
+-    @Tool(description = "List available versions of a standard in a CalmHub namespace.")
++    @Tool(description = "List available versions of a standard in a CalmHub namespace." + ArchivedItems.DESCRIPTION)
+     @PermissionsAllowed(CalmHubScopes.READ)
+     public ToolResponse listStandardVersions(
+             @ToolArg(description = "The namespace containing the standard") String namespace,
+             @ToolArg(description = "The standard ID (numeric in MongoDB/standalone, filename stem in GitHub mode)") String standardId,
+             @ToolArg(description = "Optional folder path for a GitHub id", required = false) String path,
+-            @ToolArg(description = "Optional variant for a GitHub id", required = false) String variant) {
++            @ToolArg(description = "Optional variant for a GitHub id", required = false) String variant,
++            @ToolArg(description = McpValidationHelper.INCLUDE_ARCHIVED_DESCRIPTION, required = false) Boolean includeArchived) {
+         Optional<ToolResponse> err = McpValidationHelper.firstError(
+                 () -> McpValidationHelper.checkEnabled(mcpEnabled),
+                 () -> McpValidationHelper.validateNamespace(namespace),
+@@ -89,7 +100,9 @@ public class StandardTools {
+ 
+         try {
+             ResourceId resourceId = resolve(standardId, path, variant);
+-            List<String> versions = standardStore.getStandardVersions(namespace, resourceId);
++            List<String> versions = ArchivedItems.visibleVersions(
++                    standardStore.getStandardVersions(namespace, resourceId), Boolean.TRUE.equals(includeArchived),
++                    () -> resourceMetadata.hiddenVersions(StampedFamily.STANDARD, null, namespace, resourceId));
+             return McpResponseFormatter.formatVersionList("standard", standardId, "namespace", namespace, versions,
+                     writeStamps.getVersionStamps(StampedFamily.STANDARD, null, namespace, resourceId));
+         } catch (InvalidResourceIdException e) {
+@@ -231,7 +244,16 @@ public class StandardTools {
+         return resourceIdResolver.numericForWrite(resolve(id, path, variant));
+     }
+ 
+-    // Numeric-id overloads kept for callers that still have an int (not exposed as MCP tools).
++    // Overloads that leave archived items out, and numeric-id overloads for callers that still have an int
++    // (not exposed as MCP tools).
++
++    public ToolResponse listStandards(String namespace) {
++        return listStandards(namespace, null);
++    }
++
++    public ToolResponse listStandardVersions(String namespace, String standardId, String path, String variant) {
++        return listStandardVersions(namespace, standardId, path, variant, null);
++    }
+ 
+     public ToolResponse listStandardVersions(String namespace, int standardId) {
+         return listStandardVersions(namespace, String.valueOf(standardId), null, null);
+diff --git a/calm-hub/src/main/java/org/finos/calm/mcp/tools/TimelineTools.java b/calm-hub/src/main/java/org/finos/calm/mcp/tools/TimelineTools.java
+index c92c549..aa97413 100644
+--- a/calm-hub/src/main/java/org/finos/calm/mcp/tools/TimelineTools.java
++++ b/calm-hub/src/main/java/org/finos/calm/mcp/tools/TimelineTools.java
+@@ -7,6 +7,8 @@ import io.quarkus.security.PermissionsAllowed;
+ import jakarta.enterprise.context.ApplicationScoped;
+ import jakarta.inject.Inject;
+ import org.eclipse.microprofile.config.inject.ConfigProperty;
++import org.finos.calm.resources.ArchivedItems;
++import org.finos.calm.store.ResourceMetadataStore;
+ import org.finos.calm.domain.ResourceId;
+ import org.finos.calm.domain.exception.InvalidResourceIdException;
+ import org.finos.calm.domain.exception.NamespaceNotFoundException;
+@@ -40,6 +42,9 @@ public class TimelineTools {
+     @Inject
+     WriteStampStore writeStamps;
+ 
++    @Inject
++    ResourceMetadataStore resourceMetadata;
++
+     @Inject
+     @ConfigProperty(name = "calm.mcp.enabled", defaultValue = "false")
+     boolean mcpEnabled;
+@@ -54,17 +59,22 @@ public class TimelineTools {
+     @Inject
+     ResourceIdResolver resourceIdResolver;
+ 
+-    @Tool(description = "List all timelines in a CalmHub namespace. Returns timeline IDs, names, and descriptions.")
++    @Tool(description = "List all timelines in a CalmHub namespace. Returns timeline IDs, names, and descriptions."
++            + ArchivedItems.DESCRIPTION)
+     @PermissionsAllowed(CalmHubScopes.READ)
+     public ToolResponse listTimelines(
+-            @ToolArg(description = "The namespace to list timelines from (e.g. 'workshop', 'finos')") String namespace) {
++            @ToolArg(description = "The namespace to list timelines from (e.g. 'workshop', 'finos')") String namespace,
++            @ToolArg(description = McpValidationHelper.INCLUDE_ARCHIVED_DESCRIPTION, required = false) Boolean includeArchived) {
+         Optional<ToolResponse> err = McpValidationHelper.firstError(
+                 () -> McpValidationHelper.checkEnabled(mcpEnabled),
+                 () -> McpValidationHelper.validateNamespace(namespace));
+         if (err.isPresent()) return err.get();
+ 
+         try {
+-            List<NamespaceTimelineSummary> timelines = timelineStore.getTimelinesForNamespace(namespace);
++            List<NamespaceTimelineSummary> timelines = ArchivedItems.visible(
++                    timelineStore.getTimelinesForNamespace(namespace), NamespaceTimelineSummary::getId,
++                    Boolean.TRUE.equals(includeArchived),
++                    () -> resourceMetadata.archivedDocumentIds(StampedFamily.TIMELINE, null, namespace));
+             List<McpResponseFormatter.ResourceSummary> summaries = timelines.stream()
+                     .map(t -> new McpResponseFormatter.ResourceSummary(t.getId(), t.getName(), t.getDescription(), t.getTags(), t.getStamps()))
+                     .toList();
+@@ -75,13 +85,14 @@ public class TimelineTools {
+         }
+     }
+ 
+-    @Tool(description = "List available versions of a timeline in a CalmHub namespace.")
++    @Tool(description = "List available versions of a timeline in a CalmHub namespace." + ArchivedItems.DESCRIPTION)
+     @PermissionsAllowed(CalmHubScopes.READ)
+     public ToolResponse listTimelineVersions(
+             @ToolArg(description = "The namespace containing the timeline") String namespace,
+             @ToolArg(description = "The timeline ID (numeric in MongoDB/standalone, filename stem in GitHub mode)") String timelineId,
+             @ToolArg(description = "Optional folder path for a GitHub id", required = false) String path,
+-            @ToolArg(description = "Optional variant for a GitHub id", required = false) String variant) {
++            @ToolArg(description = "Optional variant for a GitHub id", required = false) String variant,
++            @ToolArg(description = McpValidationHelper.INCLUDE_ARCHIVED_DESCRIPTION, required = false) Boolean includeArchived) {
+         Optional<ToolResponse> err = McpValidationHelper.firstError(
+                 () -> McpValidationHelper.checkEnabled(mcpEnabled),
+                 () -> McpValidationHelper.validateNamespace(namespace),
+@@ -92,7 +103,9 @@ public class TimelineTools {
+ 
+         try {
+             ResourceId resourceId = resolve(timelineId, path, variant);
+-            List<String> versions = timelineStore.getTimelineVersions(namespace, resourceId);
++            List<String> versions = ArchivedItems.visibleVersions(
++                    timelineStore.getTimelineVersions(namespace, resourceId), Boolean.TRUE.equals(includeArchived),
++                    () -> resourceMetadata.hiddenVersions(StampedFamily.TIMELINE, null, namespace, resourceId));
+             return McpResponseFormatter.formatVersionList("timeline", timelineId, "namespace", namespace, versions,
+                     writeStamps.getVersionStamps(StampedFamily.TIMELINE, null, namespace, resourceId));
+         } catch (InvalidResourceIdException e) {
+@@ -261,7 +274,16 @@ public class TimelineTools {
+         }
+     }
+ 
+-    // Numeric-id overloads kept for callers that still have an int (not exposed as MCP tools).
++    // Overloads that leave archived items out, and numeric-id overloads for callers that still have an int
++    // (not exposed as MCP tools).
++
++    public ToolResponse listTimelines(String namespace) {
++        return listTimelines(namespace, null);
++    }
++
++    public ToolResponse listTimelineVersions(String namespace, String timelineId, String path, String variant) {
++        return listTimelineVersions(namespace, timelineId, path, variant, null);
++    }
+ 
+     public ToolResponse listTimelineVersions(String namespace, int timelineId) {
+         return listTimelineVersions(namespace, String.valueOf(timelineId), null, null);
+diff --git a/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestAdrToolsShould.java b/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestAdrToolsShould.java
+index ddafb4a..3edd771 100644
+--- a/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestAdrToolsShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestAdrToolsShould.java
+@@ -2,6 +2,7 @@ package org.finos.calm.mcp.tools;
+ 
+ import io.quarkiverse.mcp.server.TextContent;
+ import io.quarkiverse.mcp.server.ToolResponse;
++import org.finos.calm.store.ResourceMetadataStore;
+ import org.finos.calm.domain.adr.AdrMeta;
+ import org.finos.calm.domain.adr.NamespaceAdrSummary;
+ import org.finos.calm.domain.adr.Status;
+@@ -41,6 +42,9 @@ class TestAdrToolsShould {
+     @Mock
+     WriteStampStore writeStamps;
+ 
++    @Mock
++    ResourceMetadataStore resourceMetadata;
++
+     @Mock
+     AdrStore adrStore;
+ 
+diff --git a/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestArchitectureToolsShould.java b/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestArchitectureToolsShould.java
+index 378bfb3..8d9678e 100644
+--- a/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestArchitectureToolsShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestArchitectureToolsShould.java
+@@ -2,6 +2,7 @@ package org.finos.calm.mcp.tools;
+ 
+ import io.quarkiverse.mcp.server.TextContent;
+ import io.quarkiverse.mcp.server.ToolResponse;
++import org.finos.calm.store.ResourceMetadataStore;
+ import org.finos.calm.domain.Architecture;
+ import org.finos.calm.domain.NumericResourceId;
+ import org.finos.calm.domain.ResourceIds;
+@@ -44,6 +45,9 @@ class TestArchitectureToolsShould {
+     @Mock
+     WriteStampStore writeStamps;
+ 
++    @Mock
++    ResourceMetadataStore resourceMetadata;
++
+     @Mock
+     ArchitectureStore architectureStore;
+ 
+diff --git a/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestControlToolsShould.java b/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestControlToolsShould.java
+index e7803e0..2cd8323 100644
+--- a/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestControlToolsShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestControlToolsShould.java
+@@ -2,6 +2,7 @@ package org.finos.calm.mcp.tools;
+ 
+ import io.quarkiverse.mcp.server.TextContent;
+ import io.quarkiverse.mcp.server.ToolResponse;
++import org.finos.calm.store.ResourceMetadataStore;
+ import org.finos.calm.domain.NumericResourceId;
+ import org.finos.calm.domain.ResourceId;
+ import org.finos.calm.domain.ResourceIds;
+@@ -43,6 +44,9 @@ class TestControlToolsShould {
+     @Mock
+     WriteStampStore writeStamps;
+ 
++    @Mock
++    ResourceMetadataStore resourceMetadata;
++
+     @Mock
+     ControlStore controlStore;
+ 
+diff --git a/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestConventionToolsShould.java b/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestConventionToolsShould.java
+index a33b508..b3412c0 100644
+--- a/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestConventionToolsShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestConventionToolsShould.java
+@@ -2,6 +2,7 @@ package org.finos.calm.mcp.tools;
+ 
+ import io.quarkiverse.mcp.server.TextContent;
+ import io.quarkiverse.mcp.server.ToolResponse;
++import org.finos.calm.store.ResourceMetadataStore;
+ import org.finos.calm.domain.NumericResourceId;
+ import org.finos.calm.domain.ResourceId;
+ import org.finos.calm.domain.ResourceIds;
+@@ -43,6 +44,9 @@ class TestConventionToolsShould {
+     @Mock
+     WriteStampStore writeStamps;
+ 
++    @Mock
++    ResourceMetadataStore resourceMetadata;
++
+     @Mock
+     ConventionService conventionService;
+ 
+diff --git a/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestInterfaceToolsShould.java b/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestInterfaceToolsShould.java
+index 8d633c9..3e1aae1 100644
+--- a/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestInterfaceToolsShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestInterfaceToolsShould.java
+@@ -2,6 +2,7 @@ package org.finos.calm.mcp.tools;
+ 
+ import io.quarkiverse.mcp.server.TextContent;
+ import io.quarkiverse.mcp.server.ToolResponse;
++import org.finos.calm.store.ResourceMetadataStore;
+ import org.finos.calm.domain.NumericResourceId;
+ import org.finos.calm.domain.ResourceId;
+ import org.finos.calm.domain.ResourceIds;
+@@ -44,6 +45,9 @@ class TestInterfaceToolsShould {
+     @Mock
+     WriteStampStore writeStamps;
+ 
++    @Mock
++    ResourceMetadataStore resourceMetadata;
++
+     @Mock
+     InterfaceStore interfaceStore;
+ 
+diff --git a/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestMcpArchivedToolsShould.java b/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestMcpArchivedToolsShould.java
+new file mode 100644
+index 0000000..cfcd49c
+--- /dev/null
++++ b/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestMcpArchivedToolsShould.java
+@@ -0,0 +1,298 @@
++package org.finos.calm.mcp.tools;
++
++import io.quarkus.test.InjectMock;
++import io.quarkus.test.junit.QuarkusTest;
++import io.quarkus.test.junit.QuarkusTestProfile;
++import io.quarkus.test.junit.TestProfile;
++import io.quarkus.test.security.TestSecurity;
++import io.vertx.core.json.JsonArray;
++import io.vertx.core.json.JsonObject;
++import org.finos.calm.domain.NumericResourceId;
++import org.finos.calm.domain.adr.NamespaceAdrSummary;
++import org.finos.calm.domain.controls.ControlDetail;
++import org.finos.calm.domain.conventions.ConventionType;
++import org.finos.calm.domain.interfaces.NamespaceInterfaceSummary;
++import org.finos.calm.domain.namespaces.NamespaceResourceSummary;
++import org.finos.calm.domain.search.GroupedSearchResults;
++import org.finos.calm.domain.timeline.NamespaceTimelineSummary;
++import org.finos.calm.services.ConventionService;
++import org.finos.calm.store.AdrStore;
++import org.finos.calm.store.ArchitectureStore;
++import org.finos.calm.store.ControlStore;
++import org.finos.calm.store.InterfaceStore;
++import org.finos.calm.store.PatternStore;
++import org.finos.calm.store.ResourceMetadataStore;
++import org.finos.calm.store.SearchStore;
++import org.finos.calm.store.StandardStore;
++import org.finos.calm.store.TimelineStore;
++import org.finos.calm.store.UserAccessStore;
++import org.finos.calm.store.WriteStampStore;
++import org.finos.calm.store.util.StampedFamily;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.EnumSource;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Map;
++import java.util.Set;
++
++import static org.finos.calm.mcp.tools.McpTestClient.callTool;
++import static org.finos.calm.mcp.tools.McpTestClient.text;
++import static org.hamcrest.MatcherAssert.assertThat;
++import static org.hamcrest.Matchers.containsString;
++import static org.hamcrest.Matchers.is;
++import static org.hamcrest.Matchers.not;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.ArgumentMatchers.eq;
++import static org.mockito.Mockito.verify;
++import static org.mockito.Mockito.verifyNoInteractions;
++import static org.mockito.Mockito.when;
++
++/**
++ * Each MCP list, version list and search tool leaves archived items out unless includeArchived is true. The calls go
++ * over MCP, so that the argument binding is tested too.
++ */
++@QuarkusTest
++@TestProfile(TestMcpArchivedToolsShould.McpProfile.class)
++@TestSecurity(authorizationEnabled = false)
++class TestMcpArchivedToolsShould {
++
++    public static class McpProfile implements QuarkusTestProfile {
++        @Override
++        public Map<String, String> getConfigOverrides() {
++            return Map.of("calm.mcp.enabled", "true");
++        }
++    }
++
++    @InjectMock
++    ResourceMetadataStore resourceMetadata;
++    @InjectMock
++    WriteStampStore writeStamps;
++    @InjectMock
++    ArchitectureStore architectureStore;
++    @InjectMock
++    PatternStore patternStore;
++    @InjectMock
++    StandardStore standardStore;
++    @InjectMock
++    InterfaceStore interfaceStore;
++    @InjectMock
++    TimelineStore timelineStore;
++    @InjectMock
++    AdrStore adrStore;
++    @InjectMock
++    ControlStore controlStore;
++    @InjectMock
++    ConventionService conventionService;
++    @InjectMock
++    SearchStore searchStore;
++    // Search reads the caller's grants: without a mock the request waits for MongoDB.
++    @InjectMock
++    UserAccessStore userAccessStore;
++
++    /** Item 1 is archived, item 2 is not. */
++    enum ListTool {
++        ARCHITECTURES("listArchitectures", StampedFamily.ARCHITECTURE, null, "finos"),
++        PATTERNS("listPatterns", StampedFamily.PATTERN, null, "finos"),
++        STANDARDS("listStandards", StampedFamily.STANDARD, null, "finos"),
++        INTERFACES("listInterfaces", StampedFamily.INTERFACE, null, "finos"),
++        TIMELINES("listTimelines", StampedFamily.TIMELINE, null, "finos"),
++        ADRS("listAdrs", StampedFamily.ADR, null, "finos"),
++        CONVENTIONS("listConventions", StampedFamily.CONVENTION, "c4-mapping", "finos"),
++        CONTROLS("listControls", StampedFamily.CONTROL_REQUIREMENT, null, "security");
++
++        final String tool;
++        final StampedFamily family;
++        final String subtype;
++        final String container;
++
++        ListTool(String tool, StampedFamily family, String subtype, String container) {
++            this.tool = tool;
++            this.family = family;
++            this.subtype = subtype;
++            this.container = container;
++        }
++
++        JsonObject arguments() {
++            if (this == CONTROLS) {
++                return new JsonObject().put("domain", container);
++            }
++            JsonObject arguments = new JsonObject().put("namespace", container);
++            return subtype == null ? arguments : arguments.put("conventionType", subtype);
++        }
++    }
++
++    /** Version 1 (or 1.0.0) is hidden, version 2 (or 2.0.0) is not. */
++    enum VersionTool {
++        ARCHITECTURE("listArchitectureVersions", "architectureId", StampedFamily.ARCHITECTURE, null, "finos"),
++        PATTERN("listPatternVersions", "patternId", StampedFamily.PATTERN, null, "finos"),
++        STANDARD("listStandardVersions", "standardId", StampedFamily.STANDARD, null, "finos"),
++        INTERFACE("listInterfaceVersions", "interfaceId", StampedFamily.INTERFACE, null, "finos"),
++        TIMELINE("listTimelineVersions", "timelineId", StampedFamily.TIMELINE, null, "finos"),
++        ADR("listAdrRevisions", "adrId", StampedFamily.ADR, null, "finos"),
++        CONVENTION("listConventionVersions", "conventionId", StampedFamily.CONVENTION, "c4-mapping", "finos"),
++        CONTROL("listControlVersions", "controlId", StampedFamily.CONTROL_REQUIREMENT, null, "security");
++
++        final String tool;
++        final String idArgument;
++        final StampedFamily family;
++        final String subtype;
++        final String container;
++
++        VersionTool(String tool, String idArgument, StampedFamily family, String subtype, String container) {
++            this.tool = tool;
++            this.idArgument = idArgument;
++            this.family = family;
++            this.subtype = subtype;
++            this.container = container;
++        }
++
++        JsonObject arguments() {
++            JsonObject arguments = new JsonObject().put(this == CONTROL ? "domain" : "namespace", container);
++            if (subtype != null) {
++                arguments.put("conventionType", subtype);
++            }
++            return this == ADR ? arguments.put(idArgument, 7) : arguments.put(idArgument, "7");
++        }
++
++        String hidden() {
++            return this == ADR ? "1" : "1.0.0";
++        }
++
++        String visible() {
++            return this == ADR ? "2" : "2.0.0";
++        }
++    }
++
++    @ParameterizedTest
++    @EnumSource(ListTool.class)
++    void leave_archived_documents_out_of_a_list_by_default(ListTool list) throws Exception {
++        givenTwoDocuments();
++        when(resourceMetadata.archivedDocumentIds(list.family, list.subtype, list.container)).thenReturn(Set.of("1"));
++
++        String result = call(list.tool, list.arguments());
++
++        assertThat(result, not(containsString("ID: 1,")));
++        assertThat(result, containsString("ID: 2,"));
++    }
++
++    @ParameterizedTest
++    @EnumSource(ListTool.class)
++    void list_archived_documents_when_asked(ListTool list) throws Exception {
++        givenTwoDocuments();
++
++        String result = call(list.tool, list.arguments().put("includeArchived", true));
++
++        assertThat(result, containsString("ID: 1,"));
++        assertThat(result, containsString("ID: 2,"));
++        verifyNoInteractions(resourceMetadata);
++    }
++
++    @ParameterizedTest
++    @EnumSource(VersionTool.class)
++    void leave_hidden_versions_out_by_default(VersionTool versions) throws Exception {
++        givenTwoVersions();
++        when(resourceMetadata.hiddenVersions(versions.family, versions.subtype, versions.container,
++                new NumericResourceId(7))).thenReturn(Set.of(versions.hidden()));
++
++        String result = call(versions.tool, versions.arguments().put("includeArchived", false));
++
++        assertThat(result, not(containsString("- " + versions.hidden())));
++        assertThat(result, containsString("- " + versions.visible()));
++    }
++
++    @ParameterizedTest
++    @EnumSource(VersionTool.class)
++    void list_hidden_versions_when_asked(VersionTool versions) throws Exception {
++        givenTwoVersions();
++
++        String result = call(versions.tool, versions.arguments().put("includeArchived", true));
++
++        assertThat(result, containsString("- " + versions.hidden()));
++        assertThat(result, containsString("- " + versions.visible()));
++        verifyNoInteractions(resourceMetadata);
++    }
++
++    @ParameterizedTest
++    @EnumSource(VersionTool.class)
++    void report_no_versions_when_all_are_hidden(VersionTool versions) throws Exception {
++        givenTwoVersions();
++        when(resourceMetadata.hiddenVersions(versions.family, versions.subtype, versions.container,
++                new NumericResourceId(7))).thenReturn(Set.of(versions.hidden(), versions.visible()));
++
++        assertThat(call(versions.tool, versions.arguments()), containsString("No "));
++    }
++
++    @Test
++    void forward_the_inclusion_flag_to_search() {
++        GroupedSearchResults none = new GroupedSearchResults(
++                List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of());
++        when(searchStore.search(eq("trade"), any(), any(), eq(false))).thenReturn(none);
++        when(searchStore.search(eq("trade"), any(), any(), eq(true))).thenReturn(none);
++
++        call("searchHub", new JsonObject().put("query", "trade"));
++        verify(searchStore).search(eq("trade"), any(), any(), eq(false));
++
++        call("searchHub", new JsonObject().put("query", "trade").put("includeArchived", true));
++        verify(searchStore).search(eq("trade"), any(), any(), eq(true));
++    }
++
++    @Test
++    void publish_an_optional_boolean_argument_on_each_tool() {
++        JsonArray tools = McpTestClient.listTools();
++        List<String> names = new ArrayList<>(List.of("searchHub"));
++        for (ListTool list : ListTool.values()) {
++            names.add(list.tool);
++        }
++        for (VersionTool versions : VersionTool.values()) {
++            names.add(versions.tool);
++        }
++
++        for (String name : names) {
++            JsonObject schema = McpTestClient.find(tools, name).getJsonObject("inputSchema");
++            assertThat(name, schema.getJsonObject("properties").getJsonObject("includeArchived").getString("type"),
++                    is("boolean"));
++            assertThat(name, schema.getJsonArray("required").contains("includeArchived"), is(false));
++        }
++    }
++
++    private static String call(String tool, JsonObject arguments) {
++        JsonObject result = callTool(tool, arguments);
++        assertThat(result.encode(), result.getBoolean("isError", false), is(false));
++        return text(result);
++    }
++
++    private void givenTwoDocuments() throws Exception {
++        List<NamespaceResourceSummary> documents = List.of(
++                new NamespaceResourceSummary("one", "d", 1, 1), new NamespaceResourceSummary("two", "d", 2, 1));
++        when(architectureStore.getArchitecturesForNamespace("finos")).thenReturn(documents);
++        when(patternStore.getPatternsForNamespace("finos")).thenReturn(documents);
++        when(standardStore.getStandardsForNamespace("finos")).thenReturn(documents);
++        when(conventionService.getConventionsForNamespace("finos",
++                ConventionType.fromName("c4-mapping").orElseThrow())).thenReturn(documents);
++        when(interfaceStore.getInterfacesForNamespace("finos")).thenReturn(List.of(
++                new NamespaceInterfaceSummary("one", "d", 1), new NamespaceInterfaceSummary("two", "d", 2)));
++        when(timelineStore.getTimelinesForNamespace("finos")).thenReturn(List.of(
++                new NamespaceTimelineSummary("one", "d", 1), new NamespaceTimelineSummary("two", "d", 2)));
++        when(adrStore.getAdrsForNamespace("finos")).thenReturn(List.of(
++                new NamespaceAdrSummary("one", "draft", 1), new NamespaceAdrSummary("two", "draft", 2)));
++        when(controlStore.getControlsForDomain("security")).thenReturn(List.of(
++                new ControlDetail(1, "one", "d"), new ControlDetail(2, "two", "d")));
++    }
++
++    private void givenTwoVersions() throws Exception {
++        List<String> versions = List.of("1.0.0", "2.0.0");
++        NumericResourceId id = new NumericResourceId(7);
++        when(architectureStore.getArchitectureVersions("finos", id)).thenReturn(versions);
++        when(patternStore.getPatternVersions("finos", id)).thenReturn(versions);
++        when(standardStore.getStandardVersions("finos", id)).thenReturn(versions);
++        when(interfaceStore.getInterfaceVersions("finos", id)).thenReturn(versions);
++        when(timelineStore.getTimelineVersions("finos", id)).thenReturn(versions);
++        when(controlStore.getRequirementVersions("security", id)).thenReturn(versions);
++        when(conventionService.getConventionVersions("finos",
++                ConventionType.fromName("c4-mapping").orElseThrow(), id))
++                .thenReturn(versions);
++        when(adrStore.getAdrRevisions(any())).thenReturn(List.of(1, 2));
++    }
++}
+diff --git a/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestPatternToolsShould.java b/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestPatternToolsShould.java
+index b06eb73..39138bc 100644
+--- a/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestPatternToolsShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestPatternToolsShould.java
+@@ -2,6 +2,7 @@ package org.finos.calm.mcp.tools;
+ 
+ import io.quarkiverse.mcp.server.TextContent;
+ import io.quarkiverse.mcp.server.ToolResponse;
++import org.finos.calm.store.ResourceMetadataStore;
+ import org.finos.calm.domain.NumericResourceId;
+ import org.finos.calm.domain.ResourceIds;
+ import org.finos.calm.domain.Pattern;
+@@ -44,6 +45,9 @@ class TestPatternToolsShould {
+     @Mock
+     WriteStampStore writeStamps;
+ 
++    @Mock
++    ResourceMetadataStore resourceMetadata;
++
+     @Mock
+     PatternStore patternStore;
+ 
+diff --git a/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestSearchToolsShould.java b/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestSearchToolsShould.java
+index 3f9dad9..d8f41c3 100644
+--- a/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestSearchToolsShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestSearchToolsShould.java
+@@ -73,7 +73,7 @@ class TestSearchToolsShould {
+         GroupedSearchResults grouped = new GroupedSearchResults(
+                 archResults, EMPTY, EMPTY, EMPTY, EMPTY, controlResults, EMPTY);
+ 
+-        when(searchStore.search(eq("trade"), any(), any())).thenReturn(grouped);
++        when(searchStore.search(eq("trade"), any(), any(), eq(false))).thenReturn(grouped);
+ 
+         String result = text(searchTools.searchHub("trade"));
+ 
+@@ -90,7 +90,7 @@ class TestSearchToolsShould {
+         GroupedSearchResults grouped = new GroupedSearchResults(
+                 EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY);
+ 
+-        when(searchStore.search(eq("nonexistent"), any(), any())).thenReturn(grouped);
++        when(searchStore.search(eq("nonexistent"), any(), any(), eq(false))).thenReturn(grouped);
+ 
+         String result = text(searchTools.searchHub("nonexistent"));
+ 
+@@ -132,7 +132,7 @@ class TestSearchToolsShould {
+ 
+         GroupedSearchResults grouped = new GroupedSearchResults(
+                 EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY);
+-        when(searchStore.search(eq(maxQuery), any(), any())).thenReturn(grouped);
++        when(searchStore.search(eq(maxQuery), any(), any(), eq(false))).thenReturn(grouped);
+ 
+         String result = text(searchTools.searchHub(maxQuery));
+ 
+@@ -148,7 +148,7 @@ class TestSearchToolsShould {
+         GroupedSearchResults grouped = new GroupedSearchResults(
+                 archResults, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY);
+ 
+-        when(searchStore.search(eq("arch"), any(), any())).thenReturn(grouped);
++        when(searchStore.search(eq("arch"), any(), any(), eq(false))).thenReturn(grouped);
+ 
+         String result = text(searchTools.searchHub("arch"));
+ 
+@@ -162,11 +162,11 @@ class TestSearchToolsShould {
+     @Test
+     void pass_empty_optional_to_store_when_auth_disabled() {
+         GroupedSearchResults grouped = new GroupedSearchResults(EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY);
+-        when(searchStore.search(eq("trade"), any(), any())).thenReturn(grouped);
++        when(searchStore.search(eq("trade"), any(), any(), eq(false))).thenReturn(grouped);
+ 
+         searchTools.searchHub("trade");
+ 
+-        verify(searchStore).search(eq("trade"), eq(Optional.empty()), eq(Optional.empty()));
++        verify(searchStore).search(eq("trade"), eq(Optional.empty()), eq(Optional.empty()), eq(false));
+     }
+ 
+     @Test
+@@ -180,11 +180,11 @@ class TestSearchToolsShould {
+         when(mockValidator.getReadableNamespaces("alice")).thenReturn(Optional.of(Set.of("finos")));
+ 
+         GroupedSearchResults grouped = new GroupedSearchResults(EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY);
+-        when(searchStore.search(eq("trade"), any(), any())).thenReturn(grouped);
++        when(searchStore.search(eq("trade"), any(), any(), eq(false))).thenReturn(grouped);
+ 
+         searchTools.searchHub("trade");
+ 
+-        verify(searchStore).search(eq("trade"), eq(Optional.of(Set.of("finos"))), any());
++        verify(searchStore).search(eq("trade"), eq(Optional.of(Set.of("finos"))), any(), eq(false));
+     }
+ 
+     @Test
+@@ -198,11 +198,11 @@ class TestSearchToolsShould {
+         when(mockValidator.getReadableDomains("alice")).thenReturn(Optional.of(Set.of("api-threats")));
+ 
+         GroupedSearchResults grouped = new GroupedSearchResults(EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY);
+-        when(searchStore.search(eq("trade"), any(), any())).thenReturn(grouped);
++        when(searchStore.search(eq("trade"), any(), any(), eq(false))).thenReturn(grouped);
+ 
+         searchTools.searchHub("trade");
+ 
+-        verify(searchStore).search(eq("trade"), any(), eq(Optional.of(Set.of("api-threats"))));
++        verify(searchStore).search(eq("trade"), any(), eq(Optional.of(Set.of("api-threats"))), eq(false));
+     }
+ 
+     // --- MCP disabled ---
+diff --git a/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestStandardToolsShould.java b/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestStandardToolsShould.java
+index 1215e84..501bcae 100644
+--- a/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestStandardToolsShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestStandardToolsShould.java
+@@ -2,6 +2,7 @@ package org.finos.calm.mcp.tools;
+ 
+ import io.quarkiverse.mcp.server.TextContent;
+ import io.quarkiverse.mcp.server.ToolResponse;
++import org.finos.calm.store.ResourceMetadataStore;
+ import org.finos.calm.domain.NumericResourceId;
+ import org.finos.calm.domain.ResourceId;
+ import org.finos.calm.domain.ResourceIds;
+@@ -47,6 +48,9 @@ class TestStandardToolsShould {
+     @Mock
+     WriteStampStore writeStamps;
+ 
++    @Mock
++    ResourceMetadataStore resourceMetadata;
++
+     @Mock
+     StandardStore standardStore;
+ 
+diff --git a/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestTimelineToolsShould.java b/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestTimelineToolsShould.java
+index 6c8bc48..a72e8e6 100644
+--- a/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestTimelineToolsShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestTimelineToolsShould.java
+@@ -2,6 +2,7 @@ package org.finos.calm.mcp.tools;
+ 
+ import io.quarkiverse.mcp.server.TextContent;
+ import io.quarkiverse.mcp.server.ToolResponse;
++import org.finos.calm.store.ResourceMetadataStore;
+ import org.finos.calm.domain.NumericResourceId;
+ import org.finos.calm.domain.ResourceIds;
+ import org.finos.calm.domain.ResourceId;
+@@ -44,6 +45,9 @@ class TestTimelineToolsShould {
+     @Mock
+     WriteStampStore writeStamps;
+ 
++    @Mock
++    ResourceMetadataStore resourceMetadata;
++
+     @Mock
+     TimelineStore timelineStore;
+ 
+diff --git a/docs/docs/calm-hub/mcp-and-api.md b/docs/docs/calm-hub/mcp-and-api.md
+index 9f1a47f..48b2cf7 100644
+--- a/docs/docs/calm-hub/mcp-and-api.md
++++ b/docs/docs/calm-hub/mcp-and-api.md
+@@ -157,7 +157,7 @@ Archive rules:
+ - Archiving records who did it and when. Archiving an item that is already archived keeps the first date and user. Unarchiving removes both.
+ - A document and each of its versions are archived on their own. Archiving a document does not write to its versions. A version is archived if it or its document is archived, and its `calm.archivedDateTime` and `calm.archivedBy` are the earlier of the two. `calm.archivedVia` (`document` or `version`) says which one. The `status` of a version is its own value.
+ - An archived item can still be read by its id. A `PATCH` does not change `updateDateTime` or `updatedBy`, and it is recorded in the audit log.
+-- Lists leave out archived items unless you add `?includeArchived=true`: the list of the documents of a type (for example `GET .../architectures`, `GET /calm/namespaces/{namespace}/{type}` and the lists of controls and configurations) and the list of the versions of a document, with or without `detail=true`. A list of versions is empty for an archived document. A document stays in its list when all its versions are archived. The `versionCount` of a document stays the total of its versions, so it can be higher than the length of its list of versions. A paged list (`limit` and `offset`) pages the documents that it shows. `GET /calm/search` and the counts (`GET .../namespaces/counts` and `GET .../domains/counts`) leave out archived documents too, and `GET /calm/search` takes `?includeArchived=true`. A namespace that holds only archived documents still counts as having content, so it cannot be deleted. MCP tools and the MCP search tool still return archived items.
++- Lists leave out archived items unless you add `?includeArchived=true`: the list of the documents of a type (for example `GET .../architectures`, `GET /calm/namespaces/{namespace}/{type}` and the lists of controls and configurations) and the list of the versions of a document, with or without `detail=true`. A list of versions is empty for an archived document. A document stays in its list when all its versions are archived. The `versionCount` of a document stays the total of its versions, so it can be higher than the length of its list of versions. A paged list (`limit` and `offset`) pages the documents that it shows. `GET /calm/search` and the counts (`GET .../namespaces/counts` and `GET .../domains/counts`) leave out archived documents too, and `GET /calm/search` takes `?includeArchived=true`. A namespace that holds only archived documents still counts as having content, so it cannot be deleted. The MCP list, list-versions (and `listAdrRevisions`) and search tools leave out archived items in the same way, and take an optional `includeArchived: true` argument. MCP tools that read one item still return an archived one.
+ - A `PATCH` returns `405` on a read-only Hub and `501` in GitHub mode. If other patches of the same item win every attempt, it returns `409` and you can send it again.
+ 
+ ### Snapshot Versions

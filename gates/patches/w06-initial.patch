@@ -1,0 +1,1883 @@
+diff --git a/.github/workflows/build-vscode-extension.yml b/.github/workflows/build-vscode-extension.yml
+index 7c4155f6f34ffef6171762c59eff4791bd24fdee..2ea2ab0bef6465ffb629e8a8c1520dc11f92b1b7 100644
+--- a/.github/workflows/build-vscode-extension.yml
++++ b/.github/workflows/build-vscode-extension.yml
+@@ -16,7 +16,12 @@ on:
+             - 'calm-widgets/**'
+             - 'calm-diagram/**'
+             - 'calm-hub/mongo/**'
++            - 'calm-hub/src/main/resources/META-INF/calm-extensions/notations/core.json'
++            - 'calm-hub-extensions/c4/**'
++            - 'calm-hub-extensions/ea-layers/**'
++            - 'calm-hub-ui/src/**'
+             - 'scripts/vscode-changelog.mjs'
++            - 'scripts/vscode-release-version.mjs'
+             - 'package.json'
+             - 'package-lock.json'
+             - '.nvmrc'
+diff --git a/calm-hub-extensions/c4/src/lens.ts b/calm-hub-extensions/c4/src/lens.ts
+index 5c5a41d264c486743aa619aef1bda403d7745581..b7c694f272c120524fe10162f8cc47cc972e1b57 100644
+--- a/calm-hub-extensions/c4/src/lens.ts
++++ b/calm-hub-extensions/c4/src/lens.ts
+@@ -64,6 +64,7 @@ export interface LensReply {
+ /** Where the C4 mapping came from, for the notes. */
+ export interface MappingSource {
+     id: string;
++    workspace?: boolean;
+     namespace?: string;
+     conventionId?: number;
+     version?: string;
+@@ -187,9 +188,9 @@ function notes(model: C4Model, source: MappingSource, empty: string | undefined)
+     const name = (id: string) => model.elements.get(id)?.name ?? id;
+     const guessed = [...model.elements.values()].filter((element) => element.source === 'structure');
+     const elementNotes = [...model.elements.values()].flatMap((element) => element.notes.map((text) => [element.name, text]));
+-    const from = source.conventionId === undefined
+-        ? 'the default mapping of the C4 standard'
+-        : `convention ${source.conventionId} version ${source.version} of namespace ${source.namespace}${source.inherited ? ', inherited' : ''}`;
++    const from = source.workspace ? 'the workspace configuration'
++        : source.conventionId === undefined ? 'the default mapping of the C4 standard'
++            : `convention ${source.conventionId} version ${source.version} of namespace ${source.namespace}${source.inherited ? ', inherited' : ''}`;
+     const blocks: Block[] = [{ type: 'alert', tone: 'info', text: `C4 mapping ${source.id}, from ${from}.` }];
+     if (empty) blocks.push({ type: 'alert', tone: 'info', text: empty });
+     if (guessed.length > 0) {
+diff --git a/calm-hub-ui/src/extensions/lens/LensCanvas.tsx b/calm-hub-ui/src/extensions/lens/LensCanvas.tsx
+index 9d7c6e6ee53ef24d1355a121f84e7bd343282ab3..48b57a29ac82a3f91420c8b7079824379dc5730e 100644
+--- a/calm-hub-ui/src/extensions/lens/LensCanvas.tsx
++++ b/calm-hub-ui/src/extensions/lens/LensCanvas.tsx
+@@ -1,32 +1,13 @@
+-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+-import type { LensNode } from '../../model/lens.js';
++import { useCallback, useState } from 'react';
+ import { useDecoratorOverlays, type ShownOverlay } from '../../visualizer/context/DecoratorOverlayContext.js';
+ import { viewKey, worstStatus } from '../../visualizer/overlay/overlayEngine.js';
+ import { OverlayBadgeDetails } from '../../visualizer/components/reactflow/overlay/OverlayBadgeDetails.js';
+ import { overlayOutline } from '../../visualizer/components/reactflow/overlay/overlayStyle.js';
+-import type { Theme } from '../../theme/useTheme.js';
+-import { useSvgZoomPan } from '../../hub/components/flow-sequence-diagram/useSvgZoomPan.js';
+-import { ZoomControls } from '../../hub/components/flow-sequence-diagram/ZoomControls.js';
+-import { FONT_SIZE, LINE_HEIGHT, fitShape, midpoint } from './geometry.js';
+-import type { Layout, PlacedEdge } from './layout.js';
+-import { GroupShape, NodeShape, ShapeParts } from './LensShape.js';
++import { FONT_SIZE, LINE_HEIGHT, midpoint } from './geometry.js';
+ import { LensOverlayBadges } from './LensOverlayBadges.js';
++import { DIMMED, NotationCanvas, type NotationCanvasProps } from './NotationCanvas.js';
+ import { LENS_BADGE_HEIGHT, lensOverlayKey, placeBadges } from './overlays.js';
+-import { CANVAS, DASH, findMarker, findShape, type ResolvedNotation } from './styles.js';
+-
+-interface LensCanvasProps {
+-    layout: Layout;
+-    notation: ResolvedNotation;
+-    theme: Theme;
+-    selectedElement?: string;
+-    hiddenTags: ReadonlySet<string>;
+-    onActivateNode: (node: LensNode) => void;
+-    /** A click on an edge or a group with `calm` ids. */
+-    onSelect: (calm: string[]) => void;
+-}
+-
+-const SELECTION = '#2563eb';
+-const DIMMED = 0.15;
++import { CANVAS } from './styles.js';
+ 
+ /** The badge whose details are open: its element and view. The details read the overlay of this render. */
+ interface OpenDetails {
+@@ -39,62 +20,13 @@ interface OpenDetails {
+ /** Badges of an edge wrap at this width. Those of a node or a group wrap at its width. */
+ const EDGE_BADGES_WIDTH = 220;
+ 
+-/** The line through the points: straight segments, or a smooth curve through the bends for `curved`. */
+-function edgePath({ points, style }: Pick<PlacedEdge, 'points' | 'style'>): string {
+-    const [first, ...rest] = points;
+-    if (style.routing !== 'curved' || points.length < 3) return `M${first.x} ${first.y}${rest.map((p) => ` L${p.x} ${p.y}`).join('')}`;
+-    let d = `M${first.x} ${first.y}`;
+-    for (let i = 1; i < points.length - 1; i++) {
+-        const next = points[i + 1];
+-        const end = i === points.length - 2 ? next : { x: (points[i].x + next.x) / 2, y: (points[i].y + next.y) / 2 };
+-        d += ` Q${points[i].x} ${points[i].y} ${end.x} ${end.y}`;
+-    }
+-    return d;
+-}
+-
+-/** A point near one end, set off from the line, for a multiplicity or a role. */
+-function endLabelPoint(points: { x: number; y: number }[], atEnd: boolean) {
+-    const [a, b] = atEnd ? [points[points.length - 1], points[points.length - 2]] : [points[0], points[1]];
+-    const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+-    const ux = (b.x - a.x) / length, uy = (b.y - a.y) / length;
+-    return { x: a.x + ux * 16 - uy * 10, y: a.y + uy * 16 + ux * 10 };
+-}
+-
+-const activate = (handler: () => void) => (event: KeyboardEvent) => {
+-    if (event.key === 'Enter' || event.key === ' ') {
+-        event.preventDefault();
+-        handler();
+-    }
+-};
+-
+-export function LensCanvas({ layout, notation, theme, selectedElement, hiddenTags, onActivateNode, onSelect }: LensCanvasProps) {
+-    const { containerRef, contentRef, transform, isPanning, isInteractive, panHandlers, toggleInteractive, zoomIn, zoomOut, reset } = useSvgZoomPan();
+-    const uid = useId().replace(/[^A-Za-z0-9_-]/g, '');
+-    const canvas = CANVAS[theme];
+-    // One SVG marker for each marker and colour in use.
+-    const markers = useMemo(() => {
+-        const ids = new Map<string, { id: string; name: string; color: string }>();
+-        for (const { style } of layout.edges) {
+-            for (const name of [style.start, style.end]) {
+-                const key = `${name}|${style.color}`;
+-                if (name && !ids.has(key)) ids.set(key, { id: `${uid}-m${ids.size}`, name, color: style.color });
+-            }
+-        }
+-        return ids;
+-    }, [layout, uid]);
+-    const markerUrl = (name: string | undefined, color: string) => (name ? `url(#${markers.get(`${name}|${color}`)?.id})` : undefined);
+-    const hidden = (tags: string[] | undefined) => !!tags?.some((tag) => hiddenTags.has(tag));
+-    const selected = (calm: string[] | undefined) => !!selectedElement && !!calm?.includes(selectedElement);
+-
+-    // The decorator overlays, keyed by `lensOverlayKey`, without the views that the legend turned off.
++export function LensCanvas(props: Omit<NotationCanvasProps, 'overlay'>) {
++    const { layout, theme, hiddenTags } = props;
+     const { overlays, hiddenViews } = useDecoratorOverlays();
+     const shownOn = (key: string): ShownOverlay[] => overlays.flatMap(({ view, elements }) => {
+         const overlay = elements.get(key);
+         return overlay && !hiddenViews.has(viewKey(view)) ? [{ view, overlay }] : [];
+     });
+-    // An edge shows only the views that need attention, as on the CALM diagram.
+-    const flagged = (shown: ShownOverlay[]) => shown.filter(({ overlay }) => overlayOutline(overlay.status));
+-    const outline = (shown: ShownOverlay[]) => overlayOutline(worstStatus(shown.map(({ overlay }) => overlay.status)));
+     const [details, setDetails] = useState<OpenDetails>();
+     const openDetails = (element: string) => (shown: ShownOverlay, badge: SVGGElement) =>
+         setDetails((current) => current?.element === element && current.view === viewKey(shown.view)
+@@ -104,173 +36,49 @@ export function LensCanvas({ layout, notation, theme, selectedElement, hiddenTag
+         if (restoreFocus) details?.trigger.current.focus({ preventScroll: true });
+         setDetails(undefined);
+     }, [details]);
+-    // The badges are a layer above every element, so a neighbour does not cover them, and they are not inside the
+-    // button of a node. A node's badges are on its bottom edge, as the lens badges are on the top edge.
+-    // Badges wrap to the width of their element, and the view box takes in every badge, so each one shows and takes a click.
++
++    // The badges are above the nodes and edges, outside their click targets. Expand the view box to include them.
+     const badges = [
+         ...layout.groups.map(({ group, x, y, width }) => {
+             const key = lensOverlayKey('group', group.id);
+-            return { key, shown: shownOn(key), placed: placeBadges(shownOn(key), x + width - 8, y + 6, 'end', width - 16), tags: group.tags };
++            const shown = shownOn(key);
++            return { key, shown, placed: placeBadges(shown, x + width - 8, y + 6, 'end', width - 16), tags: group.tags };
+         }),
+         ...layout.edges.map(({ edge, points, label, labelAt }) => {
+             const mid = labelAt ?? midpoint(points);
+             const key = lensOverlayKey('edge', edge.id);
+-            const shown = flagged(shownOn(key));
++            // An edge shows only the views that need attention, as on the CALM diagram.
++            const shown = shownOn(key).filter(({ overlay }) => overlayOutline(overlay.status));
+             return { key, shown, placed: placeBadges(shown, mid.x, mid.y + (label.length / 2) * FONT_SIZE.small * LINE_HEIGHT + 4, 'middle', EDGE_BADGES_WIDTH), tags: edge.tags };
+         }),
+         ...layout.nodes.map(({ node, fit, x, y }) => {
+             const key = lensOverlayKey('node', node.id);
+-            return { key, shown: shownOn(key), placed: placeBadges(shownOn(key), x + 8, y + fit.height - LENS_BADGE_HEIGHT / 2, 'start', fit.width - 16), tags: node.tags };
++            const shown = shownOn(key);
++            return { key, shown, placed: placeBadges(shown, x + 8, y + fit.height - LENS_BADGE_HEIGHT / 2, 'start', fit.width - 16), tags: node.tags };
+         }),
+     ].filter(({ shown }) => shown.length > 0);
+     const placedBadges = badges.flatMap(({ placed }) => placed);
+-    const box = {
++    const bounds = {
+         left: Math.min(0, ...placedBadges.map(({ x }) => x - 4)),
+         top: Math.min(0, ...placedBadges.map(({ y }) => y - 4)),
+         right: Math.max(layout.width, ...placedBadges.map(({ x, width }) => x + width + 4)),
+         bottom: Math.max(layout.height, ...placedBadges.map(({ y }) => y + LENS_BADGE_HEIGHT + 4)),
+     };
+-    const boxWidth = box.right - box.left;
+-    const boxHeight = box.bottom - box.top;
+-    // The details show the overlay of this render, and close when the badge goes: its decorator went, its view was
+-    // turned off, or its edge became ok.
++    // The details close when the badge goes: its decorator went, its view was turned off, or its edge became ok.
+     const openShown = details && badges.find(({ key }) => key === details.element)?.shown.find(({ view }) => viewKey(view) === details.view);
+     if (details && !openShown) setDetails(undefined);
+-    // The details stay where the badge was, so they close when the diagram pans or zooms.
+-    const moveListeners = useRef(new Set<() => void>());
+-    useEffect(() => {
+-        for (const listener of [...moveListeners.current]) listener();
+-    }, [transform]);
+-    const subscribeToMoves = useCallback((onMove: () => void) => {
+-        moveListeners.current.add(onMove);
+-        return () => {
+-            moveListeners.current.delete(onMove);
+-        };
+-    }, []);
+-    const openView = (element: string) => (details?.element === element ? details.view : undefined);
+-
+-    // A drag-pan captures the pointer, and the click then goes to the pane. So a press on an element that takes a
+-    // click does not start a pan. The badge details are in a portal, but React still sends their events here.
+-    const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+-        const target = event.target as Element;
+-        if (!containerRef.current?.contains(target)) return;
+-        if (!target.closest('[data-clickable]')) panHandlers.onPointerDown(event);
+-    };
+ 
+-    return (
+-        <div
+-            ref={containerRef}
+-            {...panHandlers}
+-            onPointerDown={onPointerDown}
+-            className="relative h-full w-full touch-none overflow-hidden"
+-            style={{ cursor: isPanning ? 'grabbing' : 'grab', background: canvas.background }}
+-        >
+-            <div
+-                className="flex h-full w-full items-center justify-center p-4"
+-                style={{ transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})`, transformOrigin: '0 0' }}
+-            >
+-                <svg
+-                    ref={contentRef}
+-                    viewBox={`${box.left} ${box.top} ${boxWidth} ${boxHeight}`}
+-                    preserveAspectRatio="xMidYMid meet"
+-                    className="h-full w-full"
+-                    // A small diagram fits the pane, but grows to at most 1.25 times its size.
+-                    style={{ maxWidth: boxWidth * 1.25, maxHeight: boxHeight * 1.25, fontFamily: 'inherit' }}
+-                    role="img"
+-                    aria-roledescription="diagram"
+-                    data-testid="lens-canvas"
+-                >
+-                    <defs>
+-                        {[...markers.values()].map(({ id, name, color }) => {
+-                            const marker = findMarker(notation, name)!;
+-                            const [minX, minY, width, height] = marker.viewBox;
+-                            const fit = fitShape({ viewBox: marker.viewBox, parts: marker.parts }, undefined, undefined, width, height);
+-                            return (
+-                                <marker key={id} id={id} viewBox={`0 0 ${width} ${height}`} refX={width} refY={height / 2}
+-                                    markerWidth={width} markerHeight={height} markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+-                                    <ShapeParts
+-                                        shape={{ viewBox: [minX, minY, width, height], parts: marker.parts }}
+-                                        fit={fit}
+-                                        style={{ background: canvas.background, color: color, stroke: color, accent: color, strokeWidth: 1.5, border: 'solid' }}
+-                                    />
+-                                </marker>
+-                            );
+-                        })}
+-                    </defs>
+-                    {layout.groups.map(({ group, style, x, y, width, height }) => {
+-                        const decorated = outline(shownOn(lensOverlayKey('group', group.id)));
+-                        const shape = style.shape ? findShape(notation, style.shape) : undefined;
+-                        const fit = shape ? fitShape(shape, undefined, undefined, width, height) : fitShape({ viewBox: [0, 0, width, height], parts: [] }, undefined, undefined, width, height);
+-                        return (
+-                            <g key={`g-${group.id}`} transform={`translate(${x},${y})`} opacity={hidden(group.tags) ? DIMMED : style.opacity}
+-                                data-group={group.id} data-clickable={group.calm?.length ? true : undefined} onClick={group.calm?.length ? () => onSelect(group.calm!) : undefined}>
+-                                <GroupShape label={group.label} shape={shape} fit={fit} style={style} />
+-                                {decorated && <rect width={width} height={height} rx={6} fill="none" stroke={decorated} strokeWidth={2.5} data-overlay-outline={decorated} />}
+-                                {selected(group.calm) && <rect width={width} height={height} rx={6} fill="none" stroke={SELECTION} strokeWidth={2} />}
+-                            </g>
+-                        );
+-                    })}
+-                    {layout.edges.map((placed) => {
+-                        const { edge, style, points, label } = placed;
+-                        const d = edgePath(placed);
+-                        const mid = placed.labelAt ?? midpoint(points);
+-                        const size = FONT_SIZE.small;
+-                        const isSelected = selected(edge.calm);
+-                        return (
+-                            <g key={`e-${edge.id}`} data-edge={edge.id} data-clickable={edge.calm?.length ? true : undefined} opacity={hidden(edge.tags) ? DIMMED : style.opacity}
+-                                onClick={edge.calm?.length ? () => onSelect(edge.calm!) : undefined} style={edge.calm?.length ? { cursor: 'pointer' } : undefined}>
+-                                {edge.tooltip && <title>{edge.tooltip}</title>}
+-                                <path d={d} fill="none" stroke="transparent" strokeWidth={12} />
+-                                <path d={d} fill="none" stroke={isSelected ? SELECTION : style.color} strokeWidth={isSelected ? style.thickness + 1.5 : style.thickness}
+-                                    strokeDasharray={DASH[style.style]} markerStart={markerUrl(style.start, style.color)} markerEnd={markerUrl(style.end, style.color)} />
+-                                {label.map((line, index) => (
+-                                    <text key={index} x={mid.x} y={mid.y + (index - (label.length - 1) / 2) * size * LINE_HEIGHT + size / 3} textAnchor="middle"
+-                                        fontSize={size} fill={canvas.text} stroke={canvas.background} strokeWidth={4} paintOrder="stroke">
+-                                        {line}
+-                                    </text>
+-                                ))}
+-                                {[edge.startLabel, edge.endLabel].map((text, index) => {
+-                                    if (!text || points.length < 2) return null;
+-                                    const at = endLabelPoint(points, index === 1);
+-                                    return (
+-                                        <text key={index} x={at.x} y={at.y} textAnchor="middle" fontSize={size} fill={canvas.text} stroke={canvas.background} strokeWidth={3} paintOrder="stroke">
+-                                            {text}
+-                                        </text>
+-                                    );
+-                                })}
+-                            </g>
+-                        );
+-                    })}
+-                    {layout.nodes.map(({ node, style, shape, fit, x, y }) => {
+-                        const interactive = !!node.link || !!node.calm?.length;
+-                        const decorated = outline(shownOn(lensOverlayKey('node', node.id)));
+-                        return (
+-                            <g key={`n-${node.id}`} transform={`translate(${x},${y})`} data-node={node.id}
+-                                opacity={hidden(node.tags) ? DIMMED : style.opacity}
+-                                data-clickable={interactive || undefined} role={interactive ? 'button' : undefined} tabIndex={interactive ? 0 : undefined} aria-label={interactive ? node.label : undefined}
+-                                onClick={interactive ? () => onActivateNode(node) : undefined}
+-                                onKeyDown={interactive ? activate(() => onActivateNode(node)) : undefined}
+-                                style={interactive ? { cursor: 'pointer' } : undefined}
+-                                className="outline-none [&:focus-visible>.lens-focus]:opacity-100">
+-                                <title>{[node.tooltip, node.link?.params ? 'Click to open' : undefined].filter(Boolean).join('\n') || node.label}</title>
+-                                <NodeShape node={node} shape={shape} fit={fit} style={style} />
+-                                {decorated && <rect x={-2} y={-2} width={fit.width + 4} height={fit.height + 4} rx={7} fill="none" stroke={decorated} strokeWidth={2.5} data-overlay-outline={decorated} />}
+-                                {selected(node.calm) && <rect x={-4} y={-4} width={fit.width + 8} height={fit.height + 8} rx={8} fill="none" stroke={SELECTION} strokeWidth={3} data-selected />}
+-                                <rect className="lens-focus opacity-0" x={-6} y={-6} width={fit.width + 12} height={fit.height + 12} rx={9} fill="none" stroke={SELECTION} strokeWidth={2} strokeDasharray="4 3" />
+-                            </g>
+-                        );
+-                    })}
+-                    {badges.map(({ key, placed, tags }) => (
+-                        <g key={`b-${key}`} data-overlay-for={key} opacity={hidden(tags) ? DIMMED : undefined}>
+-                            <LensOverlayBadges badges={placed} background={canvas.background} openView={openView(key)} onOpen={openDetails(key)} />
+-                        </g>
+-                    ))}
+-                </svg>
+-            </div>
+-            <ZoomControls onZoomIn={zoomIn} onZoomOut={zoomOut} onReset={reset} isInteractive={isInteractive} onToggleInteractive={toggleInteractive} />
+-            {details && openShown && (
+-                <OverlayBadgeDetails shown={openShown} anchor={details.anchor} trigger={details.trigger} onClose={closeDetails} subscribeToMoves={subscribeToMoves} />
+-            )}
+-        </div>
+-    );
++    return <NotationCanvas {...props} overlay={{
++        bounds,
++        outline: (kind, id) => overlayOutline(worstStatus(shownOn(lensOverlayKey(kind, id)).map(({ overlay }) => overlay.status))),
++        badges: badges.map(({ key, placed, tags }) => (
++            <g key={`b-${key}`} data-overlay-for={key} opacity={tags?.some((tag) => hiddenTags.has(tag)) ? DIMMED : undefined}>
++                <LensOverlayBadges badges={placed} background={CANVAS[theme].background}
++                    openView={details?.element === key ? details.view : undefined} onOpen={openDetails(key)} />
++            </g>
++        )),
++        renderDetails: (subscribeToMoves) => details && openShown && (
++            <OverlayBadgeDetails shown={openShown} anchor={details.anchor} trigger={details.trigger} onClose={closeDetails} subscribeToMoves={subscribeToMoves} />
++        ),
++    }} />;
+ }
+diff --git a/calm-hub-ui/src/extensions/lens/NotationCanvas.tsx b/calm-hub-ui/src/extensions/lens/NotationCanvas.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..4f33e71efa86cbd00fb87d1ab85cfc5e10ad0920
+--- /dev/null
++++ b/calm-hub-ui/src/extensions/lens/NotationCanvas.tsx
+@@ -0,0 +1,212 @@
++import { useCallback, useEffect, useId, useMemo, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
++import type { LensNode } from '../../model/lens.js';
++import type { Theme } from '../../theme/useTheme.js';
++import { useSvgZoomPan } from '../../hub/components/flow-sequence-diagram/useSvgZoomPan.js';
++import { ZoomControls } from '../../hub/components/flow-sequence-diagram/ZoomControls.js';
++import { FONT_SIZE, LINE_HEIGHT, fitShape, midpoint } from './geometry.js';
++import type { Layout, PlacedEdge } from './layout.js';
++import { GroupShape, NodeShape, ShapeParts } from './LensShape.js';
++import { CANVAS, DASH, findMarker, findShape, type ResolvedNotation } from './styles.js';
++
++type SubscribeToMoves = (onMove: () => void) => () => void;
++
++interface CanvasOverlay {
++    bounds: { left: number; top: number; right: number; bottom: number };
++    outline: (kind: 'group' | 'node', id: string) => string | undefined;
++    badges: ReactNode;
++    renderDetails?: (subscribeToMoves: SubscribeToMoves) => ReactNode;
++}
++
++export interface NotationCanvasProps {
++    layout: Layout;
++    notation: ResolvedNotation;
++    theme: Theme;
++    selectedElement?: string;
++    hiddenTags: ReadonlySet<string>;
++    onActivateNode: (node: LensNode) => void;
++    /** A click on an edge or a group with `calm` ids. */
++    onSelect: (calm: string[]) => void;
++    overlay?: CanvasOverlay;
++}
++
++const SELECTION = '#2563eb';
++export const DIMMED = 0.15;
++
++/** The line through the points: straight segments, or a smooth curve through the bends for `curved`. */
++function edgePath({ points, style }: Pick<PlacedEdge, 'points' | 'style'>): string {
++    const [first, ...rest] = points;
++    if (style.routing !== 'curved' || points.length < 3) return `M${first.x} ${first.y}${rest.map((p) => ` L${p.x} ${p.y}`).join('')}`;
++    let d = `M${first.x} ${first.y}`;
++    for (let i = 1; i < points.length - 1; i++) {
++        const next = points[i + 1];
++        const end = i === points.length - 2 ? next : { x: (points[i].x + next.x) / 2, y: (points[i].y + next.y) / 2 };
++        d += ` Q${points[i].x} ${points[i].y} ${end.x} ${end.y}`;
++    }
++    return d;
++}
++
++/** A point near one end, set off from the line, for a multiplicity or a role. */
++function endLabelPoint(points: { x: number; y: number }[], atEnd: boolean) {
++    const [a, b] = atEnd ? [points[points.length - 1], points[points.length - 2]] : [points[0], points[1]];
++    const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
++    const ux = (b.x - a.x) / length, uy = (b.y - a.y) / length;
++    return { x: a.x + ux * 16 - uy * 10, y: a.y + uy * 16 + ux * 10 };
++}
++
++const activate = (handler: () => void) => (event: KeyboardEvent) => {
++    if (event.key === 'Enter' || event.key === ' ') {
++        event.preventDefault();
++        handler();
++    }
++};
++
++export function NotationCanvas({ layout, notation, theme, selectedElement, hiddenTags, onActivateNode, onSelect, overlay }: NotationCanvasProps) {
++    const { containerRef, contentRef, transform, isPanning, isInteractive, panHandlers, toggleInteractive, zoomIn, zoomOut, reset } = useSvgZoomPan();
++    const uid = useId().replace(/[^A-Za-z0-9_-]/g, '');
++    const canvas = CANVAS[theme];
++    // One SVG marker for each marker and colour in use.
++    const markers = useMemo(() => {
++        const ids = new Map<string, { id: string; name: string; color: string }>();
++        for (const { style } of layout.edges) {
++            for (const name of [style.start, style.end]) {
++                const key = `${name}|${style.color}`;
++                if (name && !ids.has(key)) ids.set(key, { id: `${uid}-m${ids.size}`, name, color: style.color });
++            }
++        }
++        return ids;
++    }, [layout, uid]);
++    const markerUrl = (name: string | undefined, color: string) => (name ? `url(#${markers.get(`${name}|${color}`)?.id})` : undefined);
++    const hidden = (tags: string[] | undefined) => !!tags?.some((tag) => hiddenTags.has(tag));
++    const selected = (calm: string[] | undefined) => !!selectedElement && !!calm?.includes(selectedElement);
++
++    const box = overlay?.bounds ?? { left: 0, top: 0, right: layout.width, bottom: layout.height };
++    const boxWidth = box.right - box.left;
++    const boxHeight = box.bottom - box.top;
++    // The details stay where the badge was, so they close when the diagram pans or zooms.
++    const [moves] = useState(() => new EventTarget());
++    useEffect(() => {
++        moves.dispatchEvent(new Event('move'));
++    }, [moves, transform]);
++    const subscribeToMoves = useCallback((onMove: () => void) => {
++        moves.addEventListener('move', onMove);
++        return () => moves.removeEventListener('move', onMove);
++    }, [moves]);
++    // A drag-pan captures the pointer, and the click then goes to the pane. So a press on an element that takes a
++    // click does not start a pan. The badge details are in a portal, but React still sends their events here.
++    const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
++        const target = event.target as Element;
++        if (!containerRef.current?.contains(target)) return;
++        if (!target.closest('[data-clickable]')) panHandlers.onPointerDown(event);
++    };
++
++    return (
++        <div
++            ref={containerRef}
++            {...panHandlers}
++            onPointerDown={onPointerDown}
++            className="relative h-full w-full touch-none overflow-hidden"
++            style={{ cursor: isPanning ? 'grabbing' : 'grab', background: canvas.background }}
++        >
++            <div
++                className="flex h-full w-full items-center justify-center p-4"
++                style={{ transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})`, transformOrigin: '0 0' }}
++            >
++                <svg
++                    ref={contentRef}
++                    viewBox={`${box.left} ${box.top} ${boxWidth} ${boxHeight}`}
++                    preserveAspectRatio="xMidYMid meet"
++                    className="h-full w-full"
++                    // A small diagram fits the pane, but grows to at most 1.25 times its size.
++                    style={{ maxWidth: boxWidth * 1.25, maxHeight: boxHeight * 1.25, fontFamily: 'inherit' }}
++                    role="img"
++                    aria-roledescription="diagram"
++                    data-testid="lens-canvas"
++                >
++                    <defs>
++                        {[...markers.values()].map(({ id, name, color }) => {
++                            const marker = findMarker(notation, name)!;
++                            const [minX, minY, width, height] = marker.viewBox;
++                            const fit = fitShape({ viewBox: marker.viewBox, parts: marker.parts }, undefined, undefined, width, height);
++                            return (
++                                <marker key={id} id={id} viewBox={`0 0 ${width} ${height}`} refX={width} refY={height / 2}
++                                    markerWidth={width} markerHeight={height} markerUnits="userSpaceOnUse" orient="auto-start-reverse">
++                                    <ShapeParts
++                                        shape={{ viewBox: [minX, minY, width, height], parts: marker.parts }}
++                                        fit={fit}
++                                        style={{ background: canvas.background, color: color, stroke: color, accent: color, strokeWidth: 1.5, border: 'solid' }}
++                                    />
++                                </marker>
++                            );
++                        })}
++                    </defs>
++                    {layout.groups.map(({ group, style, x, y, width, height }) => {
++                        const decorated = overlay?.outline('group', group.id);
++                        const shape = style.shape ? findShape(notation, style.shape) : undefined;
++                        const fit = shape ? fitShape(shape, undefined, undefined, width, height) : fitShape({ viewBox: [0, 0, width, height], parts: [] }, undefined, undefined, width, height);
++                        return (
++                            <g key={`g-${group.id}`} transform={`translate(${x},${y})`} opacity={hidden(group.tags) ? DIMMED : style.opacity}
++                                data-group={group.id} data-clickable={group.calm?.length ? true : undefined} onClick={group.calm?.length ? () => onSelect(group.calm!) : undefined}>
++                                <GroupShape label={group.label} shape={shape} fit={fit} style={style} />
++                                {decorated && <rect width={width} height={height} rx={6} fill="none" stroke={decorated} strokeWidth={2.5} data-overlay-outline={decorated} />}
++                                {selected(group.calm) && <rect width={width} height={height} rx={6} fill="none" stroke={SELECTION} strokeWidth={2} />}
++                            </g>
++                        );
++                    })}
++                    {layout.edges.map((placed) => {
++                        const { edge, style, points, label } = placed;
++                        const d = edgePath(placed);
++                        const mid = placed.labelAt ?? midpoint(points);
++                        const size = FONT_SIZE.small;
++                        const isSelected = selected(edge.calm);
++                        return (
++                            <g key={`e-${edge.id}`} data-edge={edge.id} data-clickable={edge.calm?.length ? true : undefined} opacity={hidden(edge.tags) ? DIMMED : style.opacity}
++                                onClick={edge.calm?.length ? () => onSelect(edge.calm!) : undefined} style={edge.calm?.length ? { cursor: 'pointer' } : undefined}>
++                                {edge.tooltip && <title>{edge.tooltip}</title>}
++                                <path d={d} fill="none" stroke="transparent" strokeWidth={12} />
++                                <path d={d} fill="none" stroke={isSelected ? SELECTION : style.color} strokeWidth={isSelected ? style.thickness + 1.5 : style.thickness}
++                                    strokeDasharray={DASH[style.style]} markerStart={markerUrl(style.start, style.color)} markerEnd={markerUrl(style.end, style.color)} />
++                                {label.map((line, index) => (
++                                    <text key={index} x={mid.x} y={mid.y + (index - (label.length - 1) / 2) * size * LINE_HEIGHT + size / 3} textAnchor="middle"
++                                        fontSize={size} fill={canvas.text} stroke={canvas.background} strokeWidth={4} paintOrder="stroke">
++                                        {line}
++                                    </text>
++                                ))}
++                                {[edge.startLabel, edge.endLabel].map((text, index) => {
++                                    if (!text || points.length < 2) return null;
++                                    const at = endLabelPoint(points, index === 1);
++                                    return (
++                                        <text key={index} x={at.x} y={at.y} textAnchor="middle" fontSize={size} fill={canvas.text} stroke={canvas.background} strokeWidth={3} paintOrder="stroke">
++                                            {text}
++                                        </text>
++                                    );
++                                })}
++                            </g>
++                        );
++                    })}
++                    {layout.nodes.map(({ node, style, shape, fit, x, y }) => {
++                        const interactive = !!node.link || !!node.calm?.length;
++                        const decorated = overlay?.outline('node', node.id);
++                        return (
++                            <g key={`n-${node.id}`} transform={`translate(${x},${y})`} data-node={node.id}
++                                opacity={hidden(node.tags) ? DIMMED : style.opacity}
++                                data-clickable={interactive || undefined} role={interactive ? 'button' : undefined} tabIndex={interactive ? 0 : undefined} aria-label={interactive ? node.label : undefined}
++                                onClick={interactive ? () => onActivateNode(node) : undefined}
++                                onKeyDown={interactive ? activate(() => onActivateNode(node)) : undefined}
++                                style={interactive ? { cursor: 'pointer' } : undefined}
++                                className="outline-none [&:focus-visible>.lens-focus]:opacity-100">
++                                <title>{[node.tooltip, node.link?.params ? 'Click to open' : undefined].filter(Boolean).join('\n') || node.label}</title>
++                                <NodeShape node={node} shape={shape} fit={fit} style={style} />
++                                {decorated && <rect x={-2} y={-2} width={fit.width + 4} height={fit.height + 4} rx={7} fill="none" stroke={decorated} strokeWidth={2.5} data-overlay-outline={decorated} />}
++                                {selected(node.calm) && <rect x={-4} y={-4} width={fit.width + 8} height={fit.height + 8} rx={8} fill="none" stroke={SELECTION} strokeWidth={3} data-selected />}
++                                <rect className="lens-focus opacity-0" x={-6} y={-6} width={fit.width + 12} height={fit.height + 12} rx={9} fill="none" stroke={SELECTION} strokeWidth={2} strokeDasharray="4 3" />
++                            </g>
++                        );
++                    })}
++                    {overlay?.badges}
++                </svg>
++            </div>
++            <ZoomControls onZoomIn={zoomIn} onZoomOut={zoomOut} onReset={reset} isInteractive={isInteractive} onToggleInteractive={toggleInteractive} />
++            {overlay?.renderDetails?.(subscribeToMoves)}
++        </div>
++    );
++}
+diff --git a/calm-hub-ui/src/extensions/lens/reply.ts b/calm-hub-ui/src/extensions/lens/reply.ts
+index e6122e3b38912ec410f7de5a624981f7326bc081..345807e36d67f1d11ae613daef02429cc12ddd17 100644
+--- a/calm-hub-ui/src/extensions/lens/reply.ts
++++ b/calm-hub-ui/src/extensions/lens/reply.ts
+@@ -1,5 +1,5 @@
+ import type { DiagramLensContribution, LensControl, LensLink, LensReply } from '../../model/lens.js';
+-import { isWithin } from '../../navigation/destinations.js';
++import { isWithin } from '../../utils/isWithin.js';
+ 
+ /** The limits of lens.schema.json. A larger reply shows a message, so one reply cannot lock the browser. */
+ export const LENS_LIMITS = { nodes: 500, edges: 2000, groups: 200 } as const;
+diff --git a/calm-hub-ui/src/navigation/destinations.ts b/calm-hub-ui/src/navigation/destinations.ts
+index f0076271b7f85e2c36d49dc3f2c9d0f6ac49830c..c13d7c053e25fc343b80d13526c65ced30d301ae 100644
+--- a/calm-hub-ui/src/navigation/destinations.ts
++++ b/calm-hub-ui/src/navigation/destinations.ts
+@@ -3,6 +3,9 @@ import { resourcePath, screenRoutePath } from '../hub/routes.js';
+ import { EXACT_VERSION_PARAM, EXTENSION_PARAM, LENS_PARAM } from '../hub/components/diagram-section/tabs/diagramTabRegistry.js';
+ import type { Destination, ExtensionContext, HubTarget, NamespaceTarget, ResourceTarget, ScreenTarget } from '../model/extensions.js';
+ import { isQueryValue } from '../service/extension-service.js';
++import { isWithin } from '../utils/isWithin.js';
++
++export { isWithin } from '../utils/isWithin.js';
+ 
+ /**
+  * The bounds of the view state in a screen URL, in characters (see `isWithin`). Screen params go to the screen route;
+@@ -37,13 +40,6 @@ const STEP_ID = /^[a-z][a-z0-9-]{0,63}$/;
+ 
+ const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+ 
+-/**
+- * Whether a string has at most `max` characters. A length limit counts Unicode code points, as JSON Schema `maxLength`
+- * does, not UTF-16 units: a character such as '𝄞' or an emoji is one character and two units.
+- */
+-export const isWithin = (value: string, max: number): boolean =>
+-    value.length <= max || (value.length <= 2 * max && [...value].length <= max);
+-
+ /** An extension sends data, so only http and https URLs become external links. */
+ export function safeHref(href: unknown): string | undefined {
+     // Extension data is not typed at run time: a value that is not a string must not reach the length check.
+diff --git a/calm-hub-ui/src/utils/isWithin.ts b/calm-hub-ui/src/utils/isWithin.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..454f17e871611480264299a2b9f262e5c025db92
+--- /dev/null
++++ b/calm-hub-ui/src/utils/isWithin.ts
+@@ -0,0 +1,3 @@
++/** Counts Unicode code points, as JSON Schema maxLength does, not UTF-16 units. */
++export const isWithin = (value: string, max: number): boolean =>
++    value.length <= max || (value.length <= 2 * max && [...value].length <= max);
+diff --git a/calm-plugins/vscode/AGENTS.md b/calm-plugins/vscode/AGENTS.md
+index 0cc31880b8586f807576cf1c85039be24ac4461d..d3c74b63bc9c2c0f47760cdedd6ba9f0c6541187 100644
+--- a/calm-plugins/vscode/AGENTS.md
++++ b/calm-plugins/vscode/AGENTS.md
+@@ -58,8 +58,8 @@ The editor title, context menus, keybinding, and CodeLens open the same canvas.
+ - `acceptEdit` (`src/webview/stores/schema-guard.ts`) refuses a canvas write that
+   would make a valid document fail the schema. Call it for each new write path.
+   It never blocks a document that already fails, or a VS Code save.
+-- `SyncCoordinator` suppresses the echo of a canvas write to prevent a sync loop.
+-  File watchers and save events send file changes back to the canvas.
++- `SyncCoordinator` suppresses the echo of a canvas write to prevent a sync loop. Live document events carry unsaved JSON; file watchers must not replace a dirty document with disk text.
++- C4 and EA Layers project the raw editor text in `src/webview/lenses/`. Use the shared Hub projectors, notation and renderer without importing the Hub client. The host resolves C4 mapping files from the document's workspace folder; the webview does not send the document to resolve the mapping.
+ - `WorkspaceAssetService` scans workspace roots and `calm.externalAssetsPath`
+   for standard nodes, patterns, and controls.
+ - `calm.canvas.enabledFeatures` selects statically bundled optional canvas
+@@ -142,9 +142,7 @@ the parity of the minor. A preview gets a patch for each release. A stable `feat
+ (1.2.x → 1.4.0). To start a new line, run the workflow with `force-release` and a `release-type`:
+ `preview` (next odd minor), `stable` (next even minor), `major` or `patch`.
+ 
+-A change releases the extension when it touched `calm-plugins/vscode` and is a `feat`, `fix`,
+-`perf` or `revert`, or has a breaking-change note. A PR for another package that changes the
+-extension counts too. Dependency updates do not. The changelog lists the same changes, plus scoped
++A change releases the extension when it touched `calm-plugins/vscode` or a bundled pack or lens path in `scripts/vscode-changelog.mjs`, and is a `feat`, `fix`, `perf` or `revert`, or has a breaking-change note. Dependency updates do not. The changelog lists the same changes, plus scoped
+ `docs` and `refactor` changes. `npm run changelog --workspace calm-plugins/vscode` writes the whole
+ file again from the tags.
+ 
+diff --git a/calm-plugins/vscode/README.md b/calm-plugins/vscode/README.md
+index 85b657163ffe4b77868b74af8330ed3a11bffc9e..bab0edff110ac695a7581facb20010483b4dcd1a 100644
+--- a/calm-plugins/vscode/README.md
++++ b/calm-plugins/vscode/README.md
+@@ -18,8 +18,29 @@ Use VS Code 1.88 or newer and the
+    or the **View in CALM Canvas** CodeLens in a model document.
+ 
+ The canvas opens beside the JSON editor. Canvas changes update the editor
+-document; save it in VS Code to persist those changes to disk. Saved file changes
+-are sent back to the canvas.
++document; save it in VS Code to persist those changes to disk. The canvas also
++follows changes in the editor before you save.
++
++## View an architecture without editing it
++
++Use the **View** picker to switch between **Edit**, **C4**, and **EA Layers**.
++The lenses use the current editor text, including unsaved changes. They run
++locally, without CALM Hub, and do not change the document.
++
++- **C4:** choose Context, Container, Component, or Deployment and use the scope
++  controls or click a diagram element to drill in where available.
++- **EA Layers:** choose Layered or Application cooperation.
++
++Use the diagram controls to zoom and pan, and the **Key** to show or hide
++element types. Select **Edit** to return to the editor.
++
++C4 uses the bundled CALM default mapping unless `c4.mapping` is set in
++`.calm-workspace/config.json` in the VS Code workspace folder that contains the
++architecture. Set it to a workspace-relative path such as
++`"c4": { "mapping": "mappings/team.c4-mapping.json" }`. Custom mapping files
++and any local `extends` references must be inside that folder. CALM Canvas
++does not fetch remote mappings; the standard default URL uses the bundled copy.
++Fix a mapping error and select **Retry mapping**, or reopen the C4 view.
+ 
+ ## Features
+ 
+diff --git a/calm-plugins/vscode/package.json b/calm-plugins/vscode/package.json
+index b7b010ae994ddb6dad884b768b9319f7c8fe21f1..d62a37023c30eabcf17170b5553784ec7ac8e467 100644
+--- a/calm-plugins/vscode/package.json
++++ b/calm-plugins/vscode/package.json
+@@ -196,6 +196,7 @@
+     "@finos/calm-models": "file:../../calm-models",
+     "@finos/calm-shared": "file:../../shared",
+     "adm-zip": "^0.6.1",
++    "elkjs": "^0.11.1",
+     "react": "^19.1.0",
+     "react-dom": "^19.1.0",
+     "reactflow": "^11.11.4",
+diff --git a/calm-plugins/vscode/src/extension/services/workspace-c4-mapping.test.ts b/calm-plugins/vscode/src/extension/services/workspace-c4-mapping.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..1f5621b4a986db0aaccbebbd83a07487c3223e2a
+--- /dev/null
++++ b/calm-plugins/vscode/src/extension/services/workspace-c4-mapping.test.ts
+@@ -0,0 +1,55 @@
++import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { pathToFileURL } from 'node:url';
++import { CALM_DEFAULT_C4_MAPPING_URL } from '@finos/calm-models/c4';
++import { afterEach, beforeEach, describe, expect, it } from 'vitest';
++import { loadWorkspaceC4Mapping } from './workspace-c4-mapping';
++
++describe('workspace C4 mapping', () => {
++    let fixture: string;
++    let root: string;
++    const writeJson = (path: string, value: unknown) => writeFile(path, JSON.stringify(value));
++    const configure = (mapping: unknown) => writeJson(join(root, '.calm-workspace', 'config.json'), { c4: { mapping } });
++
++    beforeEach(async () => {
++        fixture = await mkdtemp(join(tmpdir(), 'c4-mapping-'));
++        root = join(fixture, 'root');
++        await mkdir(join(root, '.calm-workspace'), { recursive: true });
++    });
++    afterEach(async () => { await rm(fixture, { recursive: true, force: true }); });
++
++    it('uses the standard mapping with no workspace or config, or a reference to the bundled default', async () => {
++        const expected = { mapping: { 'unique-id': 'calm-default-c4-mapping' }, workspace: false };
++        await expect(loadWorkspaceC4Mapping()).resolves.toMatchObject(expected);
++        await expect(loadWorkspaceC4Mapping(root)).resolves.toMatchObject(expected);
++        await configure(CALM_DEFAULT_C4_MAPPING_URL);
++        await expect(loadWorkspaceC4Mapping(root)).resolves.toMatchObject(expected);
++    });
++
++    it('resolves a workspace mapping, its local parent, and the bundled default in order', async () => {
++        const parent = join(root, 'parent.json');
++        await configure('team.json');
++        await writeJson(parent, { 'unique-id': 'parent', extends: CALM_DEFAULT_C4_MAPPING_URL, 'node-types': { 'x:api': 'container' } });
++        await writeJson(join(root, 'team.json'), { 'unique-id': 'team', extends: pathToFileURL(parent).href, 'node-types': { database: 'hidden' } });
++        await expect(loadWorkspaceC4Mapping(root)).resolves.toMatchObject({
++            workspace: true,
++            mapping: { 'unique-id': 'team', 'node-types': { database: { kind: 'hidden' }, 'x:api': { kind: 'container' }, actor: { kind: 'person' } } },
++        });
++    });
++
++    it('refuses remote mappings, paths and symlinks outside the workspace, and invalid mappings', async () => {
++        const outside = join(fixture, 'outside.json');
++        await writeJson(outside, { 'unique-id': 'outside' });
++        await symlink(outside, join(root, 'link.json'));
++        await configure('https://example.invalid/mapping.json');
++        await expect(loadWorkspaceC4Mapping(root)).rejects.toThrow(/does not fetch remote/);
++        for (const reference of ['../outside.json', 'link.json']) {
++            await configure(reference);
++            await expect(loadWorkspaceC4Mapping(root)).rejects.toThrow(/inside the workspace/);
++        }
++        await configure('bad.json');
++        await writeJson(join(root, 'bad.json'), { 'node-types': {} });
++        await expect(loadWorkspaceC4Mapping(root)).rejects.toThrow(/not a valid C4 mapping/);
++    });
++});
+diff --git a/calm-plugins/vscode/src/extension/services/workspace-c4-mapping.ts b/calm-plugins/vscode/src/extension/services/workspace-c4-mapping.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..65784f0f4eb68638634bf6e7e17801ef7bbcbdb9
+--- /dev/null
++++ b/calm-plugins/vscode/src/extension/services/workspace-c4-mapping.ts
+@@ -0,0 +1,44 @@
++import { readFile, realpath } from 'node:fs/promises';
++import { isAbsolute, relative, resolve, sep } from 'node:path';
++import { fileURLToPath } from 'node:url';
++import { CALM_DEFAULT_C4_MAPPING_URL, defaultC4Mapping, resolveC4Mapping } from '@finos/calm-models/c4';
++import type { WorkspaceC4Mapping } from '../types/messages';
++
++/** Reads only files in the workspace. The standard default is bundled, including when used in `extends`. */
++export async function loadWorkspaceC4Mapping(workspacePath?: string): Promise<WorkspaceC4Mapping> {
++    const defaults = () => ({ mapping: defaultC4Mapping(), workspace: false });
++    if (!workspacePath) return defaults();
++    const root = await realpath(workspacePath);
++    const readJson = async (path: string): Promise<unknown> => {
++        const inside = (candidate: string) => {
++            const fromRoot = relative(root, candidate);
++            return fromRoot !== '..' && !fromRoot.startsWith(`..${sep}`) && !isAbsolute(fromRoot);
++        };
++        if (!inside(path)) throw new Error('C4 mapping files must be inside the workspace folder.');
++        const actual = await realpath(path);
++        if (!inside(actual)) throw new Error('C4 mapping files must be inside the workspace folder.');
++        return JSON.parse(await readFile(actual, 'utf8'));
++    };
++    let config: { c4?: { mapping?: unknown } } | null;
++    try {
++        config = await readJson(resolve(root, '.calm-workspace', 'config.json')) as typeof config;
++    } catch (error) {
++        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return defaults();
++        throw new Error(`Cannot read .calm-workspace/config.json: ${(error as Error).message}`, { cause: error });
++    }
++    const reference = config?.c4?.mapping;
++    if (reference === undefined || reference === '') return defaults();
++    if (typeof reference !== 'string') throw new Error('Set c4.mapping to a local mapping file in .calm-workspace/config.json.');
++    if (reference === CALM_DEFAULT_C4_MAPPING_URL || reference === 'https://calm.finos.org/standards/c4/1.0/calm-default.c4-mapping.json') {
++        return defaults();
++    }
++    const load = (ref: string) => {
++        if (isAbsolute(ref)) return readJson(resolve(ref));
++        if (/^[a-z][a-z0-9+.-]*:/i.test(ref)) {
++            if (!ref.startsWith('file:')) throw new Error('CALM Canvas does not fetch remote C4 mappings. Use a local mapping file.');
++            return readJson(fileURLToPath(ref));
++        }
++        return readJson(resolve(root, ref));
++    };
++    return { mapping: await resolveC4Mapping(await load(reference), load), workspace: true };
++}
+diff --git a/calm-plugins/vscode/src/extension/types/messages.ts b/calm-plugins/vscode/src/extension/types/messages.ts
+index 7786959274fc3d0edd58eb939e0a10f6f308e9b2..95309a5c0aa1a3bdb14f39df9c64e41e8eddf48c 100644
+--- a/calm-plugins/vscode/src/extension/types/messages.ts
++++ b/calm-plugins/vscode/src/extension/types/messages.ts
+@@ -5,9 +5,12 @@
+  * editors stay protocol-compatible.
+  */
+ import type { LocalSchema } from '../../core/local-schema';
++import type { ResolvedC4Mapping } from '@finos/calm-models/c4';
+ import type { ParsedRequirement } from '../services/requirement-parser';
+ import type { ControlBrowseGroup } from '../services/control-asset-service';
+ 
++export type WorkspaceC4Mapping = { mapping: ResolvedC4Mapping; workspace: boolean };
++
+ export interface SolutionMetadata {
+     id?: string;
+     name: string;
+@@ -103,6 +106,7 @@ export type ExtToWebviewMessage =
+     | { type: 'saveControlResult'; requestId: string; ok: true }
+     | { type: 'saveControlResult'; requestId: string; ok: false; error: string }
+     | { type: 'schemasResult'; requestId: string; patternSchema?: string; localSchemas: LocalSchema[] }
++    | { type: 'c4MappingResult'; requestId: string; result: WorkspaceC4Mapping | { error: string } }
+     | { type: 'canvasProblems'; problems: CanvasProblems | null };
+ 
+ export type WebviewToExtMessage =
+@@ -110,6 +114,7 @@ export type WebviewToExtMessage =
+     | { type: 'canvasChanged'; json: string }
+     | { type: 'showProblems' }
+     | { type: 'requestSchemas'; requestId: string; patternRef?: string }
++    | { type: 'requestC4Mapping'; requestId: string }
+     | { type: 'drillInto'; label: string; path: string; calmType: string }
+     | { type: 'drillUp'; index: number; filePath?: string; readonly?: boolean }
+     | { type: 'requestGenerateSpec' }
+diff --git a/calm-plugins/vscode/src/extension/webview/canvas-panel.test.ts b/calm-plugins/vscode/src/extension/webview/canvas-panel.test.ts
+index 5dcfce7abb8ca9cc0c5bab5faee335c2b7cd308d..75374ae08759e8f4781d7c2111e327a1be4119b0 100644
+--- a/calm-plugins/vscode/src/extension/webview/canvas-panel.test.ts
++++ b/calm-plugins/vscode/src/extension/webview/canvas-panel.test.ts
+@@ -61,6 +61,29 @@ describe('CanvasPanel current integration', () => {
+         expect(applyEdit).toHaveBeenCalledOnce();
+         expect(save).not.toHaveBeenCalled();
+     });
++
++    it('forwards unsaved changes in the open buffer but not its own write echo', () => {
++        const watch = vi.spyOn(vscode.workspace, 'onDidChangeTextDocument');
++        try {
++            const currentDocument = makeDoc('model.calm.json', '{\r\n}');
++            const postMessage = vi.fn();
++            const harness = { currentDocument, postMessage, applyingCanvasJson: '{\n}', disposables: [] };
++            Reflect.apply(Reflect.get(CanvasPanel.prototype, 'registerFileWatcher'), harness, [currentDocument]);
++            const callback = watch.mock.calls[0][0];
++            const contentChanges = [{}];
++            callback({ document: currentDocument, contentChanges });
++            callback({ document: makeDoc('other.calm.json', '{}'), contentChanges });
++            expect(postMessage).not.toHaveBeenCalled();
++
++            currentDocument.setText('{"nodes":[]}');
++            callback({ document: currentDocument, contentChanges });
++            expect(postMessage).toHaveBeenCalledExactlyOnceWith({
++                type: 'modelUpdated', source: 'text-editor', json: currentDocument.getText(),
++            });
++        } finally {
++            watch.mockRestore();
++        }
++    });
+ });
+ 
+ function makeDoc(filePath: string, initialText: string) {
+diff --git a/calm-plugins/vscode/src/extension/webview/canvas-panel.ts b/calm-plugins/vscode/src/extension/webview/canvas-panel.ts
+index a03f9b1804caa115f9846a848fb5819b564898ef..183c070eacc103f219d4374fc539c87388f2d22a 100644
+--- a/calm-plugins/vscode/src/extension/webview/canvas-panel.ts
++++ b/calm-plugins/vscode/src/extension/webview/canvas-panel.ts
+@@ -26,6 +26,7 @@ import { buildArchitecturePattern } from '../services/pattern-export';
+ import { loadPatternSchema } from '../services/pattern-schema';
+ import { loadLocalSchemas } from '../services/local-schemas';
+ import { resolveRequirement } from '../services/requirement-resolver';
++import { loadWorkspaceC4Mapping } from '../services/workspace-c4-mapping';
+ import type { StandardControls, ValidationDiagnostics } from '../services/validation-diagnostics';
+ import type {
+     ExtToWebviewMessage,
+@@ -80,6 +81,7 @@ export class CanvasPanel {
+     /** Canvas changes waiting to be written, applied one at a time (#3972). */
+     private pendingCanvasEdits: Array<{ document: vscode.TextDocument; json: string }> = [];
+     private applyingCanvasEdits = false;
++    private applyingCanvasJson: string | undefined;
+     /** Resolves once the initial local asset scan completes. */
+     private scanReadyPromise: Promise<void> = Promise.resolve();
+     private hubReadyPromise: Promise<void> = new Promise<void>(() => {});
+@@ -410,6 +412,9 @@ export class CanvasPanel {
+             case 'requestSchemas':
+                 void this.handleSchemas(message.requestId, message.patternRef);
+                 break;
++            case 'requestC4Mapping':
++                void this.handleC4Mapping(message.requestId);
++                break;
+             case 'requestControlResolve':
+                 void this.handleControlResolve(
+                     message.requestId,
+@@ -1171,6 +1176,17 @@ export class CanvasPanel {
+         this.postMessage({ type: 'schemasResult', requestId, patternSchema, localSchemas });
+     }
+ 
++    private async handleC4Mapping(requestId: string): Promise<void> {
++        try {
++            const uri = this.shownUri();
++            const folder = uri && vscode.workspace.getWorkspaceFolder(uri);
++            const result = await loadWorkspaceC4Mapping(folder?.uri.fsPath);
++            this.postMessage({ type: 'c4MappingResult', requestId, result });
++        } catch (error) {
++            this.postMessage({ type: 'c4MappingResult', requestId, result: { error: describeError(error) } });
++        }
++    }
++
+     private handleCanvasChanged(json: string): void {
+         if (!this.currentDocument || this.currentReadonly) return;
+         if (!this.syncCoordinator.canvasChanged()) return;
+@@ -1205,9 +1221,12 @@ export class CanvasPanel {
+                 const range = new vscode.Range(document.positionAt(start), document.positionAt(end));
+                 edit.replace(document.uri, range, text);
+                 try {
++                    this.applyingCanvasJson = json;
+                     await vscode.workspace.applyEdit(edit);
+                 } catch (err) {
+                     this.log.appendLine(`[CanvasPanel] Failed to apply canvas edit: ${String(err)}`);
++                } finally {
++                    this.applyingCanvasJson = undefined;
+                 }
+                 next = this.pendingCanvasEdits.shift();
+             }
+@@ -1237,6 +1256,14 @@ export class CanvasPanel {
+             null,
+             this.disposables
+         );
++
++        this.disposables.push(vscode.workspace.onDidChangeTextDocument(({ document, contentChanges }) => {
++            if (document !== this.currentDocument || this.currentReadonly || !contentChanges.length) return;
++            const json = document.getText();
++            // Skip only our own edit, not typing within the file-watcher suppression window.
++            if (json.replace(/\r\n/g, '\n') === this.applyingCanvasJson) return;
++            this.postMessage({ type: 'modelUpdated', json, source: 'text-editor' });
++        }));
+     }
+ 
+     private async pushFileToWebview(uri: vscode.Uri): Promise<void> {
+@@ -1244,10 +1271,12 @@ export class CanvasPanel {
+         if (uri.fsPath !== this.currentDocument.uri.fsPath) return;
+         if (!this.syncCoordinator.fileChanged()) return;
+         try {
+-            const bytes = await vscode.workspace.fs.readFile(uri);
++            const document = this.currentDocument;
++            const fileJson = document.isDirty ? undefined : Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf-8');
++            if (this.currentDocument !== document || this.currentReadonly) return;
+             this.postMessage({
+                 type: 'modelUpdated',
+-                json: Buffer.from(bytes).toString('utf-8'),
++                json: document.isDirty || fileJson === undefined ? document.getText() : fileJson,
+                 source: 'file',
+             });
+         } catch {
+diff --git a/calm-plugins/vscode/src/extension/webview/html-provider.ts b/calm-plugins/vscode/src/extension/webview/html-provider.ts
+index ef287291aab2aaaf12eb08b89673dec4fe0a7922..d6390af838ae0a3cd2e8dbeecaae4fbcdcb6ec2f 100644
+--- a/calm-plugins/vscode/src/extension/webview/html-provider.ts
++++ b/calm-plugins/vscode/src/extension/webview/html-provider.ts
+@@ -49,6 +49,7 @@ export function getWebviewHtml(
+     img-src ${cspSource} data:;
+     font-src ${cspSource};
+     connect-src ${cspSource};
++    worker-src blob:;
+   " />
+   <link rel="stylesheet" href="${styleUri}" />
+   <title>CALM Canvas</title>
+diff --git a/calm-plugins/vscode/src/test/__mocks__/vscode.ts b/calm-plugins/vscode/src/test/__mocks__/vscode.ts
+index df1ffbd6a9dbca992d31b15bc0baef5e9d4407c1..dc26a293aeeb4dfd69cbda1617930518aeac8642 100644
+--- a/calm-plugins/vscode/src/test/__mocks__/vscode.ts
++++ b/calm-plugins/vscode/src/test/__mocks__/vscode.ts
+@@ -121,6 +121,7 @@ export class WorkspaceEdit {
+ 
+ export const workspace: {
+     workspaceFolders: WorkspaceFolder[] | undefined;
++    getWorkspaceFolder: (uri: Uri) => WorkspaceFolder | undefined;
+     fs: {
+         readFile: (uri: Uri) => Promise<Uint8Array>;
+         writeFile: (uri: Uri, content: Uint8Array) => Promise<void>;
+@@ -151,9 +152,10 @@ export const workspace: {
+     onDidChangeConfiguration: (listener?: unknown) => { dispose: () => void };
+     onDidChangeWorkspaceFolders: (listener: () => void) => { dispose: () => void };
+     onDidRenameFiles: (listener: () => void) => { dispose: () => void };
+-    onDidChangeTextDocument: (listener: (event: { document: unknown }) => void) => { dispose: () => void };
++    onDidChangeTextDocument: (listener: (event: { document: unknown; contentChanges: unknown[] }) => void) => { dispose: () => void };
+ } = {
+     workspaceFolders: [],
++    getWorkspaceFolder: (uri) => workspace.workspaceFolders?.find((folder) => uri.fsPath.startsWith(`${folder.uri.fsPath}/`)),
+     fs: {
+         readFile: async () => {
+             throw new Error('ENOENT');
+diff --git a/calm-plugins/vscode/src/webview/App.delete.test.tsx b/calm-plugins/vscode/src/webview/App.delete.test.tsx
+index 16cded00ef9b0a1acfae546febb1f48b5f8973b8..b53d8fc409672519cecfe5b0b0d8027bffb76c31 100644
+--- a/calm-plugins/vscode/src/webview/App.delete.test.tsx
++++ b/calm-plugins/vscode/src/webview/App.delete.test.tsx
+@@ -3,6 +3,7 @@ import React, { act } from 'react';
+ import { createRoot, type Root } from 'react-dom/client';
+ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+ import type { Node, Edge, NodeChange, EdgeChange } from 'reactflow';
++import { CALM_DEFAULT_C4_MAPPING_URL, resolveC4Mapping } from '@finos/calm-models/c4';
+ import { STANDARD_IDENTITY_METADATA_KEY } from '../extension/services/standard-identity';
+ 
+ // The canvas is drawn by ReactFlow, which needs a real layout. Capture its props instead,
+@@ -18,6 +19,7 @@ type FlowProps = {
+     onNodeDragStop: (event: unknown, node: Node) => void;
+     onNodeDrag: (event: unknown, node: Node) => void;
+     className?: string;
++    deleteKeyCode?: string[] | null;
+     onConnect: (connection: { source: string; target: string }) => void;
+ };
+ let flow: FlowProps;
+@@ -42,6 +44,12 @@ vi.mock('reactflow', async () => {
+     };
+ });
+ vi.mock('html-to-image', () => ({ toSvg: vi.fn() }));
++vi.mock('./lenses/lens-worker', () => ({
++    createLensElk: () => ({
++        layout: async (graph: import('elkjs').ElkNode) => ({ ...graph, width: 800, height: 600 }),
++        terminateWorker: () => undefined,
++    }),
++}));
+ let applyPattern: (pattern: unknown, id: string) => void;
+ vi.mock('./panels/PatternPicker', () => ({
+     PatternPicker: (props: { onApply: typeof applyPattern }) => {
+@@ -122,6 +130,106 @@ afterEach(() => {
+     vi.useRealTimers();
+ });
+ 
++describe('App: local diagram lenses', () => {
++    const architecture = {
++        nodes: [node('shop'), node('billing'), { ...node('api'), 'node-type': 'service' }, { ...node('db'), 'node-type': 'database' },
++            { ...node('cluster'), 'node-type': 'network' }, { ...node('invoice'), 'node-type': 'service' }],
++        relationships: [
++            { 'unique-id': 'shop-parts', 'relationship-type': { 'composed-of': { container: 'shop', nodes: ['api', 'db'] } } },
++            { 'unique-id': 'billing-parts', 'relationship-type': { 'composed-of': { container: 'billing', nodes: ['invoice'] } } },
++            connects('call', 'api', 'db'),
++            deployedIn('hosting', 'cluster', ['api', 'db']),
++        ],
++    };
++    const choose = (view: string) => act(() => {
++        const picker = document.querySelector<HTMLSelectElement>('.calm-view-picker select')!;
++        picker.value = view;
++        picker.dispatchEvent(new Event('change', { bubbles: true }));
++    });
++    const action = (text: string) => act(() => [...document.querySelectorAll<HTMLButtonElement>('.calm-local-lens button')]
++        .find((button) => button.textContent === text)!.click());
++    const message = (data: object) => act(() => window.dispatchEvent(new MessageEvent('message', { data })));
++    const finishLayout = () => act(async () => { await vi.runAllTimersAsync(); });
++    const svg = () => document.querySelector('[data-testid="lens-canvas"]');
++    const fetch = vi.fn(() => { throw new Error('Lens attempted a network request'); });
++
++    it('projects the current buffer, honours C4 mapping and controls, and returns to edit without a write', async () => {
++        vi.stubGlobal('fetch', fetch);
++        try {
++            const mapping = await resolveC4Mapping({ 'unique-id': 'team', extends: CALM_DEFAULT_C4_MAPPING_URL, 'node-types': { database: 'hidden' } });
++            open(architecture);
++            choose('c4');
++            const request = posted.find((entry) => entry.type === 'requestC4Mapping')!;
++            expect(request).toEqual({ type: 'requestC4Mapping', requestId: expect.any(String) });
++            await act(async () => {
++                window.dispatchEvent(new MessageEvent('message', {
++                    data: { type: 'c4MappingResult', requestId: request.requestId, result: { mapping, workspace: true } },
++                }));
++            });
++            await finishLayout();
++            expect(svg()!.querySelector('[data-node="shop"]')).not.toBeNull();
++            expect(document.querySelector('.calm-local-lens')!.textContent).toContain('the workspace configuration');
++            expect(flow.deleteKeyCode).toBeNull();
++
++            act(() => svg()!.querySelector('[data-node="shop"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
++            await finishLayout();
++            expect(svg()!.querySelector('[data-node="api"]')).not.toBeNull();
++            expect(svg()!.querySelector('[data-node="db"]')).toBeNull();
++            expect(document.querySelector('.calm-local-lens select')?.closest('label')?.textContent).toContain('System');
++            action('Deployment');
++            await finishLayout();
++            expect(svg()!.querySelector('[data-group="deployment:cluster"]')).not.toBeNull();
++
++            choose('layers');
++            await finishLayout();
++            expect(svg()!.querySelector('[data-node="db"]')).not.toBeNull();
++            action('Application cooperation');
++            await finishLayout();
++            expect(svg()!.querySelector('[data-node="db"]')).toBeNull();
++
++            const dirty = { ...architecture, nodes: architecture.nodes.map((n) => n['unique-id'] === 'api' ? { ...n, name: 'Unsaved API' } : n) };
++            message({ type: 'modelUpdated', source: 'text-editor', json: JSON.stringify(dirty) });
++            await finishLayout();
++            expect(svg()!.querySelector('[aria-label="Unsaved API"]')).not.toBeNull();
++            act(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true })));
++            choose('edit');
++            expect(svg()).toBeNull();
++            expect(flow.nodes.find((n) => n.id === 'api')?.data.label).toBe('Unsaved API');
++            expect(flow.deleteKeyCode).toEqual(['Backspace', 'Delete']);
++            act(() => flow.onNodesChange([{ type: 'dimensions', id: 'api', dimensions: { width: 200, height: 100 } }]));
++            await finishLayout();
++            expect(saves()).toHaveLength(0);
++            expect(fetch).not.toHaveBeenCalled();
++        } finally {
++            vi.unstubAllGlobals();
++            // The VS Code API was acquired once when App loaded and is cached by vscode-api.
++        }
++    });
++
++    it('reports a failed mapping without blocking Layers or showing stale content from invalid JSON', async () => {
++        open(architecture);
++        choose('c4');
++        const requestId = posted.find((entry) => entry.type === 'requestC4Mapping')!.requestId;
++        message({ type: 'c4MappingResult', requestId, result: { error: 'Mapping file missing' } });
++        await finishLayout();
++        expect(document.querySelector('.calm-local-lens [role="alert"]')?.textContent).toContain('Mapping file missing');
++        action('Retry mapping');
++        expect(posted.filter((entry) => entry.type === 'requestC4Mapping')).toHaveLength(2);
++        choose('layers');
++        await finishLayout();
++        expect(svg()).not.toBeNull();
++        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
++        try {
++            message({ type: 'modelUpdated', source: 'text-editor', json: '{' });
++        } finally {
++            consoleError.mockRestore();
++        }
++        expect(svg()).toBeNull();
++        expect(document.querySelector('.calm-local-lens [role="alert"]')?.textContent).toContain('not valid JSON');
++        expect(saves()).toHaveLength(0);
++    });
++});
++
+ describe('App: edits on a canvas with copies', () => {
+     const sharedNamespace = {
+         nodes: [node('cluster-a'), node('cluster-b'), node('ns'), node('svc'), node('client')],
+diff --git a/calm-plugins/vscode/src/webview/App.tsx b/calm-plugins/vscode/src/webview/App.tsx
+index 9fe782481c39858f07da9ba8204064821643b16e..e7c08709a0e40680139caf58f801a670f2b90ff0 100644
+--- a/calm-plugins/vscode/src/webview/App.tsx
++++ b/calm-plugins/vscode/src/webview/App.tsx
+@@ -77,6 +77,7 @@ import type { CanvasFeatureDropContext } from './features/types';
+ import { CanvasFeatureSlot } from './features/CanvasFeatureSlot';
+ import { useFeatureRuntimeRevision } from './features/runtime-invalidation';
+ import { isEmptyDocument } from './utils/empty-document';
++import { LocalLensView, type CanvasView } from './lenses/LocalLensView';
+ 
+ const SUPPRESS_ECHO_MS = 1200;
+ function isInputDOMNode(e: KeyboardEvent): boolean {
+@@ -115,6 +116,8 @@ function CanvasApp() {
+     const [panelCollapsed, setPanelCollapsed] = useState(false);
+     const [expandControlKey, setExpandControlKey] = useState<string | null>(null);
+     const [showClearConfirm, setShowClearConfirm] = useState(false);
++    const [view, setView] = useState<CanvasView>('edit');
++    const [lensJson, setLensJson] = useState(() => getInitialCalmJson() ?? '');
+ 
+     // Undo/redo
+     const undoStack = useRef<string[]>([]);
+@@ -204,6 +207,7 @@ function CanvasApp() {
+             }
+             const changed = json !== lastEmittedJson.current;
+             lastEmittedJson.current = json;
++            setLensJson(json);
+             notifyCanvasChanged(json);
+             suppressFileUpdatesUntil.current = Date.now() + SUPPRESS_ECHO_MS;
+             // The write can come after the schema reply, so the redraw follows the write and not the call
+@@ -278,7 +282,7 @@ function CanvasApp() {
+     }, [enrichNodeControls, resolveAndEnrich, updateDocControl]);
+ 
+     // --- Load architecture ---
+-    const loadArchitecture = useCallback((json: string) => {
++    const loadEditor = useCallback((json: string) => {
+         // Invalidate any in-flight setTimeout callbacks from prior interactions
+         loadGeneration.current++;
+         // Cancel any pending emit timers to prevent stale data from overwriting the file
+@@ -345,6 +349,10 @@ function CanvasApp() {
+             console.error('[CALM Canvas] Failed to load architecture:', err);
+         }
+     }, [setNodes, setEdges, enrichAllControls]);
++    const loadArchitecture = useCallback((json: string) => {
++        setLensJson(json);
++        loadEditor(json);
++    }, [loadEditor]);
+     useEffect(() => { loadArchitectureRef.current = loadArchitecture; }, [loadArchitecture]);
+ 
+     // After an edit that changes which drawings a node has, rebuild the canvas from the file,
+@@ -417,9 +425,9 @@ function CanvasApp() {
+         initBridge();
+ 
+         const initialJson = getInitialCalmJson();
+-        if (initialJson) loadArchitecture(initialJson);
++        if (initialJson) loadEditor(initialJson);
+     // eslint-disable-next-line react-hooks/exhaustive-deps
+-    }, [loadArchitecture, setNodes]);
++    }, [loadArchitecture, loadEditor, setNodes]);
+ 
+     // --- Unparent ---
+     const unparentNode = useCallback((nodeId: string) => {
+@@ -431,6 +439,7 @@ function CanvasApp() {
+ 
+     // --- Undo/Redo ---
+     useEffect(() => {
++        if (view !== 'edit') return;
+         const handleKeydown = (e: KeyboardEvent) => {
+             if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey && !isInputDOMNode(e)) {
+                 if (store.readonlyMode) return;
+@@ -487,11 +496,11 @@ function CanvasApp() {
+         };
+         window.addEventListener('keydown', handleKeydown);
+         return () => window.removeEventListener('keydown', handleKeydown);
+-    }, [loadArchitecture, selectedNode, selectedPlace, selectDrawing, nodes, edges, setNodes, emitChange, store, unparentNode]);
++    }, [view, loadArchitecture, selectedNode, selectedPlace, selectDrawing, nodes, edges, setNodes, emitChange, store, unparentNode]);
+ 
+     // --- Node changes (position, dimension, remove) ---
+     const onNodesChange = useCallback((changes: NodeChange[]) => {
+-        if (store.readonlyMode) {
++        if (store.readonlyMode || view !== 'edit') {
+             const safe = changes.filter((c) => c.type === 'select' || c.type === 'dimensions');
+             if (safe.length > 0) onNodesChangeBase(safe);
+             return;
+@@ -502,10 +511,11 @@ function CanvasApp() {
+ 
+         let structural = false;
+         let positionOnly = true;
+-        let hasDimensions = false;
++        let resized = false;
+         for (const c of changes) {
+             if (c.type === 'remove') structural = true;
+-            if (c.type === 'dimensions') hasDimensions = true;
++            // ReactFlow also reports passive measurements when the editor appears or loads a document.
++            if (c.type === 'dimensions' && c.resizing !== undefined) resized = true;
+             if (c.type !== 'position') positionOnly = false;
+         }
+ 
+@@ -521,11 +531,11 @@ function CanvasApp() {
+             }
+             if (!reloadPending.current) emitChange(true);
+         }, 0);
+-        else if (hasDimensions) {
++        else if (resized) {
+             if (positionDebounceTimer.current) clearTimeout(positionDebounceTimer.current);
+             positionDebounceTimer.current = setTimeout(() => emitChange(true), 800);
+         }
+-    }, [onNodesChangeBase, emitChange, store.readonlyMode]);
++    }, [view, onNodesChangeBase, emitChange, store.readonlyMode]);
+ 
+     const onEdgesChange = useCallback((changes: EdgeChange[]) => {
+         if (store.readonlyMode) return;
+@@ -934,7 +944,14 @@ function CanvasApp() {
+             {/* Toolbar */}
+             <div style={toolbarStyle}>
+                 <span style={{ fontSize: '11px', fontWeight: 600, color: 'var(--calm-fg)', marginRight: '12px', flex: '0 0 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>CALM Canvas</span>
+-                <div style={{ display: 'flex', gap: '2px', alignItems: 'center', flexShrink: 0 }}>
++                <label className="calm-view-picker">
++                    View <select value={view} onChange={(event) => setView(event.target.value as CanvasView)}>
++                        <option value="edit">Edit</option>
++                        <option value="c4">C4</option>
++                        <option value="layers">EA Layers</option>
++                    </select>
++                </label>
++                {view === 'edit' && <div style={{ display: 'flex', gap: '2px', alignItems: 'center', flexShrink: 0 }}>
+                     <button onClick={() => handleLayout('DOWN')} className="fid-toolbar-btn" title="Top-to-bottom layout">↓ Layout</button>
+                     <button onClick={() => handleLayout('RIGHT')} className="fid-toolbar-btn" title="Left-to-right layout">→ Layout</button>
+                     <span className="fid-toolbar-sep" />
+@@ -961,7 +978,7 @@ function CanvasApp() {
+                             </button>
+                         </>
+                     )}
+-                </div>
++                </div>}
+             </div>
+ 
+             {/* Breadcrumb */}
+@@ -977,6 +994,9 @@ function CanvasApp() {
+                 </div>
+             )}
+ 
++            {view !== 'edit' && <LocalLensView key={`${view}:${store.drillStack.at(-1)?.filePath ?? ''}`} lens={view} json={lensJson} />}
++
++            <div inert={view !== 'edit'} style={view === 'edit' ? editorAreaStyle : hiddenEditorAreaStyle}>
+             {/* Banners */}
+             {store.readonlyMode && <div style={{ background: 'var(--vscode-editorWarning-foreground, #fbbf24)', color: 'var(--calm-bg)', textAlign: 'center', padding: '4px', fontSize: '11px', fontWeight: 600 }}>Standard Node — Read Only</div>}
+             {store.copiesLimited && <div role="status" style={{ background: 'var(--vscode-editorWarning-foreground, #fbbf24)', color: 'var(--calm-bg)', textAlign: 'center', padding: '4px', fontSize: '11px' }}>This diagram is too large to draw a node in each of its containers. Each node is drawn in one container only.</div>}
+@@ -1016,7 +1036,7 @@ function CanvasApp() {
+                             onDragOver={handleDragOver} onDrop={handleDrop}
+                             fitView minZoom={0.1} maxZoom={4} panOnDrag
+                             connectionMode={'loose' as any}
+-                            deleteKeyCode={store.readonlyMode ? null : ['Backspace', 'Delete']}
++                            deleteKeyCode={store.readonlyMode || view !== 'edit' ? null : ['Backspace', 'Delete']}
+                             selectionKeyCode="Shift"
+                         >
+                             <Background />
+@@ -1070,12 +1090,12 @@ function CanvasApp() {
+                                         <Field label="ID"><span style={{ fontFamily: 'monospace', fontSize: '11px', opacity: 0.8 }}>{data.calmId as string ?? liveSelectedNode.id}</span></Field>
+                                         <Field label="Name">
+                                             <input type="text" defaultValue={String(data.label ?? '')} key={`${liveSelectedNode.id}-name`}
+-                                                onBlur={(e) => onNodeUpdate(liveSelectedNode.id, 'name', e.target.value)} style={inputStyle} readOnly={store.readonlyMode} />
++                                                onBlur={(e) => { if (e.target.value !== String(data.label ?? '')) onNodeUpdate(liveSelectedNode.id, 'name', e.target.value); }} style={inputStyle} readOnly={store.readonlyMode} />
+                                         </Field>
+                                         <Field label="Type"><span style={{ fontSize: '12px', color: 'var(--calm-fg)' }}>{data.calmType as string ?? 'system'}</span></Field>
+                                         <Field label="Description">
+                                             <textarea defaultValue={String(data.description ?? '')} key={`${liveSelectedNode.id}-desc`}
+-                                                onBlur={(e) => onNodeUpdate(liveSelectedNode.id, 'description', e.target.value)} rows={3} style={{ ...inputStyle, resize: 'vertical', minHeight: '60px' }} readOnly={store.readonlyMode} />
++                                                onBlur={(e) => { if (e.target.value !== String(data.description ?? '')) onNodeUpdate(liveSelectedNode.id, 'description', e.target.value); }} rows={3} style={{ ...inputStyle, resize: 'vertical', minHeight: '60px' }} readOnly={store.readonlyMode} />
+                                         </Field>
+                                         <MembershipField
+                                             node={liveSelectedNode}
+@@ -1129,7 +1149,7 @@ function CanvasApp() {
+             />
+ 
+             {/* Clear confirmation dialog */}
+-            {showClearConfirm && (
++            {view === 'edit' && showClearConfirm && (
+                 <div style={clearOverlayStyle} role="dialog" aria-label="Clear architecture">
+                     <div style={clearModalStyle}>
+                         <div style={{ padding: '20px 24px 12px' }}>
+@@ -1145,6 +1165,7 @@ function CanvasApp() {
+                     </div>
+                 </div>
+             )}
++            </div>
+         </div>
+     );
+ }
+@@ -1154,6 +1175,8 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
+ }
+ 
+ const toolbarStyle: React.CSSProperties = { display: 'flex', alignItems: 'center', justifyContent: 'flex-start', padding: '6px 12px', background: 'var(--calm-bg-secondary)', borderBottom: '1px solid var(--calm-border)', flexShrink: 0 };
++const editorAreaStyle: React.CSSProperties = { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 };
++const hiddenEditorAreaStyle: React.CSSProperties = { display: 'none' };
+ const inputStyle: React.CSSProperties = { width: '100%', padding: '5px 8px', fontSize: '12px', color: 'var(--calm-fg)', background: 'var(--calm-bg-input)', border: '1px solid var(--calm-border-input)', borderRadius: '3px', outline: 'none', fontFamily: 'inherit' };
+ const collapsedPanelStyle: React.CSSProperties = { position: 'absolute', top: '8px', right: '8px', padding: '6px', color: 'var(--calm-fg)', background: 'var(--calm-bg-secondary)', border: '1px solid var(--calm-border)', borderRadius: '6px', cursor: 'pointer', zIndex: 10, display: 'flex', alignItems: 'center', justifyContent: 'center' };
+ const collapseToggleStyle: React.CSSProperties = { border: '1px solid var(--calm-border)', background: 'var(--calm-bg-secondary)', color: 'var(--calm-fg)', cursor: 'pointer', fontSize: '16px', lineHeight: 1, padding: '2px 8px', borderRadius: '4px', flexShrink: 0 };
+diff --git a/calm-plugins/vscode/src/webview/lenses/LocalLensView.tsx b/calm-plugins/vscode/src/webview/lenses/LocalLensView.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..55d96efd9ce86899e9345dad0243e97388375728
+--- /dev/null
++++ b/calm-plugins/vscode/src/webview/lenses/LocalLensView.tsx
+@@ -0,0 +1,133 @@
++import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
++import { NotationCanvas } from '../../../../../calm-hub-ui/src/extensions/lens/NotationCanvas';
++import { LensKey } from '../../../../../calm-hub-ui/src/extensions/lens/LensKey';
++import { LensToolbar } from '../../../../../calm-hub-ui/src/extensions/lens/LensToolbar';
++import { layoutLens, type Layout } from '../../../../../calm-hub-ui/src/extensions/lens/layout';
++import { isParamsLinkAllowed } from '../../../../../calm-hub-ui/src/extensions/lens/reply';
++import { keyEntries } from '../../../../../calm-hub-ui/src/extensions/lens/styles';
++import type { LensNode, LensReply } from '../../../../../calm-hub-ui/src/model/lens';
++import { requestC4Mapping } from '../stores/sync-bridge';
++import { createLensElk } from './lens-worker';
++import { localLensDefinition, projectLocalLens, type LocalLens } from './local-lens';
++import './lenses.css';
++
++export type CanvasView = 'edit' | LocalLens;
++
++const themeOf = () => document.body.matches('.vscode-light, .vscode-high-contrast-light') ? 'light' : 'dark';
++function observeTheme(update: () => void) {
++    const observer = new MutationObserver(update);
++    observer.observe(document.body, { attributes: true, attributeFilter: ['class'] });
++    return () => observer.disconnect();
++}
++
++type Projection = ReturnType<typeof projectLocalLens>;
++type MappingResult = Awaited<ReturnType<typeof requestC4Mapping>>;
++type LayoutResult = { projection: Projection; theme: 'light' | 'dark' } & ({ layout: Layout } | { error: string });
++
++export function LocalLensView({ lens, json }: { lens: LocalLens; json: string }) {
++    const { contribution, notation } = localLensDefinition(lens);
++    const theme = useSyncExternalStore(observeTheme, themeOf, () => 'dark' as const);
++    const [params, setParams] = useState<Record<string, string>>({});
++    const [attempt, setAttempt] = useState(0);
++    const [mapping, setMapping] = useState<{ attempt: number; result: MappingResult }>();
++    const [result, setResult] = useState<LayoutResult>();
++    const [selected, setSelected] = useState<string>();
++    const [hiddenTags, setHiddenTags] = useState<ReadonlySet<string>>(new Set());
++
++    useEffect(() => {
++        if (lens !== 'c4') return;
++        let active = true;
++        void requestC4Mapping().then((result) => { if (active) setMapping({ attempt, result }); });
++        return () => { active = false; };
++    }, [lens, attempt]);
++
++    const workspaceMapping = mapping?.attempt === attempt ? mapping.result : undefined;
++    const projection = useMemo(() => {
++        const c4 = workspaceMapping && 'mapping' in workspaceMapping ? workspaceMapping : undefined;
++        if (lens === 'c4' && !c4) return undefined;
++        try {
++            return projectLocalLens(lens, json, params, c4);
++        } catch (error) {
++            return { error: (error as Error).message };
++        }
++    }, [lens, json, params, workspaceMapping]);
++
++    useEffect(() => {
++        if (!projection || 'error' in projection || !projection.reply.graph.nodes.length) return;
++        let active = true;
++        let elk: ReturnType<typeof createLensElk> | undefined;
++        const timer = setTimeout(() => {
++            // Do not queue layouts for every keystroke while the source document is being edited.
++            void layoutLens(projection.reply, notation, theme, async () => (elk = createLensElk())).then(
++                (layout) => { if (active) setResult({ projection, theme, layout }); },
++                (error: Error) => { if (active) setResult({ projection, theme, error: error.message }); },
++            ).finally(() => {
++                elk?.terminateWorker();
++                elk = undefined;
++            });
++        }, 100);
++        return () => {
++            active = false;
++            clearTimeout(timer);
++            elk?.terminateWorker();
++            elk = undefined;
++        };
++    }, [projection, notation, theme]);
++
++    const shown = result?.projection === projection && result?.theme === theme ? result : undefined;
++    const error = (workspaceMapping && 'error' in workspaceMapping ? workspaceMapping.error : undefined)
++        ?? (projection && 'error' in projection ? projection.error : undefined)
++        ?? (shown && 'error' in shown ? shown.error : undefined);
++    const ready = projection && !('error' in projection) ? projection : undefined;
++    const graph = ready?.reply.graph;
++    const entries = useMemo(() => graph ? keyEntries(notation,
++        new Set(graph.nodes.flatMap((node) => node.tags ?? [])), new Set(graph.edges.flatMap((edge) => edge.tags ?? []))) : [], [graph, notation]);
++    const activate = (node: LensNode) => {
++        setSelected(node.calm?.[0]);
++        const link = node.link?.params;
++        if (link && isParamsLinkAllowed(contribution, link)) setParams((previous) => ({ ...previous, ...link }));
++    };
++    const toggle = (tag: string) => setHiddenTags((current) => {
++        const next = new Set(current);
++        if (!next.delete(tag)) next.add(tag);
++        return next;
++    });
++
++    return (
++        <section className="calm-local-lens" aria-label={`${contribution.title} lens`}>
++            <header className="calm-lens-header">
++                <strong>{ready?.reply.title ?? contribution.title}</strong>
++                <span>Read only</span>
++                {ready && <LensToolbar controls={ready.reply.controls} values={ready.values}
++                    onChange={(param, value) => setParams((previous) => ({ ...previous, [param]: value }))} />}
++            </header>
++            {error ? <div className="calm-lens-message" role="alert">
++                <p>{error}</p>
++                {workspaceMapping && 'error' in workspaceMapping && <button className="fid-toolbar-btn" onClick={() => setAttempt((n) => n + 1)}>Retry mapping</button>}
++            </div> : graph?.nodes.length === 0 ? <p className="calm-lens-message" role="status">There are no elements to show in this view.</p>
++                : shown && 'layout' in shown ? <div className="calm-lens-diagram">
++                    <NotationCanvas layout={shown.layout} notation={notation} theme={theme} selectedElement={selected} hiddenTags={hiddenTags}
++                        onActivateNode={activate} onSelect={(ids) => setSelected(ids[0])} />
++                    <LensKey entries={entries} notation={notation} theme={theme} hidden={hiddenTags} onToggle={toggle} />
++                </div> : <p className="calm-lens-message" role="status">Loading {contribution.title}…</p>}
++            {ready && <LensNotes panels={ready.reply.panels} />}
++        </section>
++    );
++}
++
++function LensNotes({ panels }: { panels: LensReply['panels'] }) {
++    if (!panels.length) return null;
++    return <details className="calm-lens-notes"><summary>Lens notes</summary>
++        {panels.map((panel) => <section key={panel.title} aria-label={panel.title}>
++            <h4>{panel.title}</h4>
++            {panel.blocks.map((block, index) => {
++                if (block.type === 'alert') return <p key={index} data-tone={block.tone}>{block.text}</p>;
++                if (block.type === 'table') return <table key={index}>
++                    <thead><tr>{block.columns.map((column, i) => <th key={i}>{column}</th>)}</tr></thead>
++                    <tbody>{block.rows.map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j}>{typeof cell === 'string' ? cell : ''}</td>)}</tr>)}</tbody>
++                </table>;
++                return null;
++            })}
++        </section>)}
++    </details>;
++}
+diff --git a/calm-plugins/vscode/src/webview/lenses/lens-worker.ts b/calm-plugins/vscode/src/webview/lenses/lens-worker.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..5388d1a216aa0efb3663c81e04250ecc8417248a
+--- /dev/null
++++ b/calm-plugins/vscode/src/webview/lenses/lens-worker.ts
+@@ -0,0 +1,15 @@
++import ElkApi from 'elkjs/lib/elk-api.js';
++import source from 'elkjs/lib/elk-worker.min.js?raw';
++
++export function createLensElk() {
++    // A VS Code webview can start a worker from a blob, but not a file in the extension.
++    const Elk = (ElkApi as typeof ElkApi & { default?: typeof ElkApi }).default ?? ElkApi;
++    return new Elk({ workerFactory: () => {
++        const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
++        try {
++            return new Worker(url);
++        } finally {
++            URL.revokeObjectURL(url);
++        }
++    } });
++}
+diff --git a/calm-plugins/vscode/src/webview/lenses/lenses.css b/calm-plugins/vscode/src/webview/lenses/lenses.css
+new file mode 100644
+index 0000000000000000000000000000000000000000..c584bc5db999109b27b0891e83929354a6171054
+--- /dev/null
++++ b/calm-plugins/vscode/src/webview/lenses/lenses.css
+@@ -0,0 +1,105 @@
++@import "tailwindcss/theme.css" layer(theme);
++@import "tailwindcss/utilities.css" layer(utilities) source(none);
++@source "../../../../../calm-hub-ui/src/extensions/lens";
++@source "../../../../../calm-hub-ui/src/hub/components/flow-sequence-diagram/ZoomControls.tsx";
++
++@theme inline {
++    --color-base-100: var(--calm-bg);
++    --color-base-200: var(--calm-hover);
++    --color-base-300: var(--calm-border);
++    --color-base-content: var(--calm-fg);
++}
++
++.calm-view-picker {
++    display: flex;
++    align-items: center;
++    gap: 6px;
++    margin-right: 12px;
++}
++
++.calm-view-picker select,
++.calm-local-lens select {
++    color: var(--calm-fg);
++    background: var(--calm-bg-input);
++    border: 1px solid var(--calm-border-input);
++    border-radius: 3px;
++    padding: 4px;
++    font: inherit;
++}
++
++.calm-local-lens {
++    display: flex;
++    flex: 1;
++    min-height: 0;
++    flex-direction: column;
++}
++
++.calm-lens-header {
++    display: flex;
++    flex-wrap: wrap;
++    align-items: center;
++    gap: 8px;
++    padding: 6px 12px;
++    border-bottom: 1px solid var(--calm-border);
++}
++
++.calm-lens-header > span {
++    color: var(--calm-fg-muted);
++}
++
++.calm-local-lens button {
++    color: inherit;
++    cursor: pointer;
++}
++
++.calm-local-lens .btn {
++    background: var(--calm-bg-secondary);
++    border: 1px solid var(--calm-border-input);
++    border-radius: 3px;
++    font: inherit;
++    padding: 4px 8px;
++}
++
++.calm-local-lens .btn-primary {
++    color: var(--calm-btn-fg);
++    background: var(--calm-btn-bg);
++}
++
++.calm-local-lens ul {
++    margin: 0;
++    padding: 0;
++    list-style: none;
++}
++
++.calm-lens-diagram {
++    flex: 1;
++    min-height: 0;
++    position: relative;
++}
++
++.calm-lens-diagram svg {
++    display: block;
++}
++
++.calm-lens-message {
++    margin: auto;
++    padding: 12px;
++}
++
++.calm-lens-notes {
++    max-height: 40%;
++    overflow: auto;
++    padding: 6px 12px;
++    border-top: 1px solid var(--calm-border);
++    background: var(--calm-bg-secondary);
++}
++
++.calm-lens-notes th,
++.calm-lens-notes td {
++    text-align: left;
++    padding: 2px 12px 2px 0;
++}
++
++.calm-lens-notes [data-tone="warning"] {
++    color: var(--calm-warning-fg);
++}
+diff --git a/calm-plugins/vscode/src/webview/lenses/local-lens.ts b/calm-plugins/vscode/src/webview/lenses/local-lens.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f618c1700ea9c926d720c079a435b6e5cc242558
+--- /dev/null
++++ b/calm-plugins/vscode/src/webview/lenses/local-lens.ts
+@@ -0,0 +1,52 @@
++import { projectC4, type C4ArchitectureInput } from '@finos/calm-models/c4';
++import { c4LensReply, parseLensLevel } from '../../../../../calm-hub-extensions/c4/src/lens';
++import { hasArchitectureShape } from '../../../../../calm-hub-extensions/c4/src/problem';
++import { layersLensReply, parseView } from '../../../../../calm-hub-extensions/ea-layers/src/lens';
++import c4Manifest from '../../../../../calm-hub-extensions/c4/extension.json';
++import layersManifest from '../../../../../calm-hub-extensions/ea-layers/extension.json';
++import c4Notation from '../../../../../calm-hub-extensions/c4/notation.json';
++import layersNotation from '../../../../../calm-hub-extensions/ea-layers/notation.json';
++import coreNotation from '../../../../../calm-hub/src/main/resources/META-INF/calm-extensions/notations/core.json';
++import type { DiagramLensContribution } from '../../../../../calm-hub-ui/src/model/lens';
++import { lensParams, parseLensReply } from '../../../../../calm-hub-ui/src/extensions/lens/reply';
++import type { ResolvedNotation } from '../../../../../calm-hub-ui/src/extensions/lens/styles';
++import type { WorkspaceC4Mapping } from '../../extension/types/messages';
++
++export type LocalLens = 'c4' | 'layers';
++
++// These notations and manifests are validated by the Hub build. No Hub service or extension registry is loaded here.
++const localLenses = {
++    c4: { manifest: c4Manifest, notation: { own: c4Notation, core: coreNotation } },
++    layers: { manifest: layersManifest, notation: { own: layersNotation, core: coreNotation } },
++};
++
++export function localLensDefinition(lens: LocalLens) {
++    const { manifest, notation } = localLenses[lens];
++    const contribution: DiagramLensContribution = manifest.contributes['diagram-lens'][0];
++    return { contribution, hubApi: manifest.hubApi, notation: notation as unknown as ResolvedNotation };
++}
++
++export function projectLocalLens(lens: LocalLens, json: string, params: Record<string, string>, c4?: WorkspaceC4Mapping) {
++    const { contribution, hubApi } = localLensDefinition(lens);
++    const values = lensParams(contribution, params);
++    let raw: unknown;
++    try {
++        raw = json.trim() ? JSON.parse(json) : {};
++    } catch {
++        throw new Error('The open document is not valid JSON. Fix its syntax to see the diagram.');
++    }
++    if (!hasArchitectureShape(raw)) throw new Error('The open document does not have valid CALM nodes and relationships.');
++    const architecture = raw as C4ArchitectureInput;
++    if (lens === 'c4' && !c4) throw new Error('The workspace C4 mapping did not load.');
++    const reply = c4 && lens === 'c4'
++        ? c4LensReply(projectC4(architecture, c4.mapping), parseLensLevel(values.level ?? null), values.scope ?? null,
++            { id: c4.mapping['unique-id'], workspace: c4.workspace })
++        : layersLensReply(architecture, parseView(values.view ?? null));
++    const parsed = parseLensReply(reply, hubApi, contribution);
++    if (!parsed.reply) throw new Error(parsed.problem);
++    // C4 can fall back to another scope when the architecture changes.
++    for (const control of parsed.reply.controls) {
++        if (control.value !== undefined) values[control.param] = control.value;
++    }
++    return { reply: parsed.reply, values };
++}
+diff --git a/calm-plugins/vscode/src/webview/stores/sync-bridge.ts b/calm-plugins/vscode/src/webview/stores/sync-bridge.ts
+index 1ef348f550ec4289c0de682a78516ab25f9a209a..420d239e630557884adaf93e4fd3f75e54329f1f 100644
+--- a/calm-plugins/vscode/src/webview/stores/sync-bridge.ts
++++ b/calm-plugins/vscode/src/webview/stores/sync-bridge.ts
+@@ -166,6 +166,7 @@ export function initBridge(): void {
+                 case 'controlResolveResult':
+                 case 'saveControlResult':
+                 case 'schemasResult':
++                case 'c4MappingResult':
+                     settlePending(msg.requestId, msg);
+                     break;
+             }
+@@ -204,6 +205,17 @@ export function showProblems(): void {
+     postMessage({ type: 'showProblems' });
+ }
+ 
++type C4MappingResult = Extract<ExtToWebviewMessage, { type: 'c4MappingResult' }>['result'];
++
++export function requestC4Mapping(): Promise<C4MappingResult> {
++    const requestId = nextRequestId();
++    const unavailable = { error: 'The workspace C4 mapping did not load.' };
++    return new Promise((resolve) => {
++        registerPending(requestId, (msg) => resolve(msg.type === 'c4MappingResult' ? msg.result : unavailable), () => resolve(unavailable));
++        postMessage({ type: 'requestC4Mapping', requestId });
++    });
++}
++
+ export function notifyCanvasChanged(json: string): void {
+     postMessage({ type: 'canvasChanged', json });
+ }
+diff --git a/calm-plugins/vscode/tsconfig.webview.json b/calm-plugins/vscode/tsconfig.webview.json
+index 25ab72b2b8d93e3d407170f5c15cfa52dddc4df8..39c3fa1007aac538f391b97c82866dabccd629f0 100644
+--- a/calm-plugins/vscode/tsconfig.webview.json
++++ b/calm-plugins/vscode/tsconfig.webview.json
+@@ -1,8 +1,8 @@
+ {
+     "extends": "./tsconfig.json",
+     "compilerOptions": {
+-        "lib": ["ES2020", "DOM", "DOM.Iterable"],
+-        "types": []
++        "lib": ["ES2022", "DOM", "DOM.Iterable"],
++        "types": ["vite/client"]
+     },
+     "include": ["src/webview/**/*.ts", "src/webview/**/*.tsx", "src/core/**/*.ts"],
+     "exclude": [
+diff --git a/docs/docs/core-concepts/c4.md b/docs/docs/core-concepts/c4.md
+index f250188c948c2d3cc0c956d68323b4b43538d905..ce2fdea93e223fc895e48a4689e6166d1edebaad 100644
+--- a/docs/docs/core-concepts/c4.md
++++ b/docs/docs/core-concepts/c4.md
+@@ -78,5 +78,6 @@ The projection also reports **conflicts**. For example, a person inside a system
+ | --- | --- |
+ | [CALM Hub](../working-with-calm/calm-hub.md#c4-lens), with the [C4 extension](../extensions/c4.md) | The `c4-mapping` default convention of the namespace, or of its nearest parent namespace. Else the default mapping. When the namespace mapping does not load, the C4 lens shows the error and no diagram |
+ | [`calm docify`](../calm-cli/docify.md) | `--c4-mapping`, else `c4.mapping` in the [workspace config](../calm-cli/workspace.md#workspace-configuration), else the CALM Hub namespace default when the architecture comes from CALM Hub. Else the default mapping |
++| [CALM Canvas for VS Code](../working-with-calm/vscode-extension.md#workspace-c4-mapping) | `c4.mapping` in the VS Code workspace folder's config, or the bundled default. Custom mappings must be local files. |
+ 
+ The `c4-diagram` [widget](./widgets.md) draws C4 diagrams in docify templates, with a table of the conflicts under each diagram. It does not apply rule E3, because docify replaces each `detailed-architecture` link with the document that it loads. TypeScript tools can use `projectC4` from `@finos/calm-models/c4`.
+diff --git a/docs/docs/working-with-calm/vscode-extension.md b/docs/docs/working-with-calm/vscode-extension.md
+index 62d8297ae08ae749b64bf736d19ea85470b33a2b..b5e2839b2f631cc6524d1d5ad7b703e65357add9 100644
+--- a/docs/docs/working-with-calm/vscode-extension.md
++++ b/docs/docs/working-with-calm/vscode-extension.md
+@@ -7,7 +7,7 @@ sidebar_position: 2
+ 
+ # VS Code Extension
+ 
+-The **CALM Tools** VS Code extension turns your editor into a live workbench for CALM architecture models. It validates documents on the fly, renders an interactive preview, and surfaces model elements in a navigable sidebar — all without leaving the file you're editing.
++The **CALM Tools** VS Code extension validates CALM models as you type and opens them in **CALM Canvas**, next to the JSON editor.
+ 
+ ---
+ 
+@@ -29,6 +29,34 @@ Once installed, open any CALM JSON file (one whose `$schema` points at `https://
+ 
+ ---
+ 
++## CALM Canvas
++
++Open a CALM architecture in VS Code, then run **CALM: View in CALM Canvas**. Use the **View** picker to switch modes:
++
++| View | What you can do |
++| --- | --- |
++| **Edit** | Edit nodes and relationships. Save the JSON document to persist changes. |
++| **C4** | Switch between Context, Container, Component, and Deployment. Use the scope controls or click a diagram element to drill in where available. |
++| **EA Layers** | Switch between Layered and Application cooperation. |
++
++The two read-only views use the same projections as CALM Hub, but show only the open architecture. They use the current editor text, including unsaved changes. They do not send the document to a server, modify it, or save it. Use the diagram controls to zoom and pan and the **Key** to toggle element types. Select **Edit** to return to editing.
++
++### Workspace C4 mapping
++
++The C4 lens uses the bundled [default mapping](../core-concepts/c4.md). To use a team mapping, set `c4.mapping` in `.calm-workspace/config.json` in the VS Code workspace folder that contains the architecture:
++
++```json
++{
++  "c4": { "mapping": "mappings/team.c4-mapping.json" }
++}
++```
++
++Paths are relative to that workspace folder. The mapping and any local `extends` files must stay inside it. CALM Canvas does not fetch remote mappings; the standard default URL resolves to the bundled copy. If the mapping fails to load, fix it and choose **Retry mapping**, or reopen C4.
++
++---
++
++The preview and tree instructions below apply to older extensions that do not have CALM Canvas.
++
+ ## Interface Layout
+ 
+ The extension contributes a dedicated **CALM** entry to the activity bar. Selecting it opens the **Model Elements** view, which lists the contents of the active CALM document.
+diff --git a/package-lock.json b/package-lock.json
+index 0e3f87e4e298e928d038d97e4c2f0ad25e65ef1d..6ba814b4f1baf39004e2df802ef37ae122be59c4 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -613,6 +613,7 @@
+                 "adm-zip": "^0.6.1",
+                 "ajv": "^8.17.0",
+                 "ajv-formats": "^3.0.0",
++                "elkjs": "^0.11.1",
+                 "html-to-image": "1.11.13",
+                 "jsonc-parser": "^3.3.1",
+                 "react": "^19.1.0",
+@@ -643,6 +644,12 @@
+                 "vscode": "^1.88.0"
+             }
+         },
++        "calm-plugins/vscode/node_modules/elkjs": {
++            "version": "0.11.1",
++            "resolved": "https://registry.npmjs.org/elkjs/-/elkjs-0.11.1.tgz",
++            "integrity": "sha512-zxxR9k+rx5ktMwT/FwyLdPCrq7xN6e4VGGHH8hA01vVYKjTFik7nHOxBnAYtrgYUB1RpAiLvA1/U2YraWxyKKg==",
++            "license": "EPL-2.0"
++        },
+         "calm-plugins/vscode/node_modules/jsonc-parser": {
+             "version": "3.3.1",
+             "resolved": "https://registry.npmjs.org/jsonc-parser/-/jsonc-parser-3.3.1.tgz",
+@@ -651,7 +658,7 @@
+         },
+         "calm-server": {
+             "name": "@finos/calm-server",
+-            "version": "0.12.0",
++            "version": "0.13.0",
+             "license": "Apache-2.0",
+             "dependencies": {
+                 "commander": "^15.0.0",
+diff --git a/scripts/build-workflow-paths.test.mjs b/scripts/build-workflow-paths.test.mjs
+index c67f3bf785b327eef807acab61c7397bf162c607..8767c03ee2d4ca89026722ffbd7197af53cafbbd 100644
+--- a/scripts/build-workflow-paths.test.mjs
++++ b/scripts/build-workflow-paths.test.mjs
+@@ -53,7 +53,11 @@ const BUILDS = {
+         inputs: ['calm-hub-extensions/**'],
+     },
+     'build-calm-hub-extensions.yml': { folders: ['calm-hub-extensions/c4', 'calm-hub-extensions/ea-layers'] },
+-    'build-vscode-extension.yml': { folders: ['calm-plugins/vscode'] },
++    'build-vscode-extension.yml': {
++        folders: ['calm-plugins/vscode'],
++        // The webview bundles the shared renderer (including its CSS sources), not the Hub application.
++        inputs: ['calm-hub-ui/src/**'],
++    },
+     'build-docs.yml': { folders: ['docs'] },
+     'build-calm-diagram.yml': { folders: ['calm-diagram', 'calm-docusaurus-plugin'] },
+     'build-calm-lab.yml': { folders: ['calm-lab'] },
+diff --git a/scripts/vscode-changelog.mjs b/scripts/vscode-changelog.mjs
+index 13cdbdaba8b5536249c02b0a03c545e6f0dc895d..008820bb42c12cf656e1241bf765d823a5a646a8 100644
+--- a/scripts/vscode-changelog.mjs
++++ b/scripts/vscode-changelog.mjs
+@@ -5,7 +5,7 @@
+ // edit it.
+ //
+ // This does not use semantic-release, which selects changes by scope. A change belongs to a release
+-// when it touched calm-plugins/vscode or the node packs it bundles from calm-diagram: the extension's
++// when it touched calm-plugins/vscode or the packs and lens code it bundles: the extension's
+ // history uses many scope spellings, and PRs for other packages also change it.
+ 
+ import { execFileSync } from 'node:child_process';
+@@ -19,6 +19,17 @@ import { finalizeContext, gitIn, isRepoWide, listedCommits, parserOpts, SECTIONS
+ 
+ export const EXTENSION_PATH = 'calm-plugins/vscode';
+ export const PACKS_PATH = 'calm-diagram/src/packs';
++const LENS_PATHS = [
++    'calm-models/src/c4',
++    'calm-hub/src/main/resources/META-INF/calm-extensions/notations/core.json',
++    ...['c4', 'ea-layers'].flatMap(id =>
++        ['extension.json', 'notation.json', 'src/lens.ts', 'src/fit.ts'].map(file => `calm-hub-extensions/${id}/${file}`)),
++    'calm-hub-extensions/c4/src/problem.ts',
++    'calm-hub-ui/src/extensions/lens',
++    'calm-hub-ui/src/hub/components/flow-sequence-diagram/ZoomControls.tsx',
++    'calm-hub-ui/src/hub/components/flow-sequence-diagram/useSvgZoomPan.ts',
++    'calm-hub-ui/src/utils/isWithin.ts',
++];
+ export const TAG_PREFIX = 'vscode-v';
+ const REPOSITORY = { host: 'https://github.com', owner: 'finos', repository: 'architecture-as-code' };
+ const HIDDEN_SCOPES = new Set(['deps', 'deps-dev']);
+@@ -62,7 +73,7 @@ export function listReleases(git, packageVersion, today) {
+ export function releaseCommits(git, from, to) {
+     // The preset's parser options read a `!` in the header as a breaking change.
+     const parser = new CommitParser({ ...createPreset().parser, ...parserOpts });
+-    return listedCommits(git, from ? `${from}..${to}` : to, [EXTENSION_PATH, PACKS_PATH])
++    return listedCommits(git, from ? `${from}..${to}` : to, [EXTENSION_PATH, PACKS_PATH, ...LENS_PATHS])
+         .flatMap(hash => splitForkMerge(git('log', '-1', '--format=%B', hash)).map(message => ({ ...parser.parse(message), hash })));
+ }
+ 
+diff --git a/scripts/vscode-release-version.test.mjs b/scripts/vscode-release-version.test.mjs
+index d7f74810226cb4cdf3bc6f560a7e7f658707507e..6466319a5d808e791fa9158fb0d5515cd93c2b40 100644
+--- a/scripts/vscode-release-version.test.mjs
++++ b/scripts/vscode-release-version.test.mjs
+@@ -5,9 +5,27 @@ import { tmpdir } from 'node:os';
+ import { join } from 'node:path';
+ import { afterEach, beforeEach, describe, it } from 'node:test';
+ 
+-import { EXTENSION_PATH } from './vscode-changelog.mjs';
++import { EXTENSION_PATH, releaseCommits } from './vscode-changelog.mjs';
+ import { changeLevel, forcedVersion, isPreview, nextVersion, planRelease } from './vscode-release-version.mjs';
+ 
++it('includes shared local lens changes in VS Code releases', () => {
++    const message = 'fix(calm-hub-ui): render lens nodes correctly';
++    const commits = releaseCommits((...args) => {
++        if (args[1] === '-1') return message;
++        const paths = args.slice(args.indexOf('--') + 1);
++        const includes = (file) => paths.some(path => file === path || file.startsWith(`${path}/`));
++        for (const file of [
++            'calm-hub-extensions/c4/src/lens.ts',
++            'calm-hub-extensions/ea-layers/notation.json',
++            'calm-hub-ui/src/extensions/lens/NotationCanvas.tsx',
++            'calm-models/src/c4/mapping.ts',
++        ]) assert.ok(includes(file), file);
++        assert.ok(!includes('calm-hub-ui/src/hub/pages/Home.tsx'));
++        return `abc123\x00${message}\x01`;
++    }, 'vscode-v0.9.0', 'HEAD');
++    assert.equal(changeLevel(commits), 'patch');
++});
++
+ const BREAKING = [{ title: 'BREAKING CHANGE', text: 'x' }];
+ const parsed = (type, scope = 'vscode', notes = []) => ({ type, scope, notes });
+ 

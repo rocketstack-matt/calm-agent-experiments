@@ -1,0 +1,99 @@
+diff --git a/calm-diagram/src/lens/geometry.ts b/calm-diagram/src/lens/geometry.ts
+index 157ee96d9c6054b06207dacf716fd5ccb2876c5f..b6d31e0f5112b230c2c156293941bb885bb51ed3 100644
+--- a/calm-diagram/src/lens/geometry.ts
++++ b/calm-diagram/src/lens/geometry.ts
+@@ -3,12 +3,16 @@ import type { LensNode, Part, Pin, Port, Shape, Slot } from './types.js';
+ export const FONT_SIZE = { small: 11, normal: 13, large: 16 } as const;
+ export const LINE_HEIGHT = 1.3;
+ 
++// Code points, not UTF-16 units, so that a cut does not split a surrogate pair.
++const count = (text: string) => [...text].length;
++const head = (text: string, length: number) => [...text].slice(0, length).join('');
++
+ /**
+  * An estimate of the text width, so that layout gives the same result in every browser and in tests. Hub sets the
+  * font, so the estimate is close; the slot clips what is over.
+  */
+ export function textWidth(text: string, size: number, bold = false): number {
+-    return text.length * size * (bold ? 0.6 : 0.55);
++    return count(text) * size * (bold ? 0.6 : 0.55);
+ }
+ 
+ /** Wraps text into lines that fit the width. A word longer than the width breaks. */
+@@ -20,15 +24,16 @@ export function wrap(text: string, width: number, size: number, bold = false): s
+         for (const word of paragraph.split(/\s+/).filter(Boolean)) {
+             for (let rest = word; rest; ) {
+                 const candidate = line ? `${line} ${rest}` : rest;
+-                if (candidate.length <= perLine) {
++                if (count(candidate) <= perLine) {
+                     line = candidate;
+                     rest = '';
+                 } else if (line) {
+                     lines.push(line);
+                     line = '';
+                 } else {
+-                    lines.push(rest.slice(0, perLine));
+-                    rest = rest.slice(perLine);
++                    const part = head(rest, perLine);
++                    lines.push(part);
++                    rest = rest.slice(part.length);
+                 }
+             }
+         }
+@@ -43,14 +48,14 @@ export function clamp(lines: string[], max: number, width: number, size: number,
+     const kept = lines.slice(0, Math.max(1, max));
+     const last = kept[kept.length - 1];
+     const perLine = Math.max(1, Math.floor(width / textWidth('x', size, bold)));
+-    kept[kept.length - 1] = `${last.slice(0, Math.max(0, Math.min(last.length, perLine - 1)))}…`;
++    kept[kept.length - 1] = `${head(last, perLine - 1)}…`;
+     return kept;
+ }
+ 
+ /** One line, cut with an ellipsis when it is too wide. */
+ export function fitLine(text: string, width: number, size: number, bold = false): string {
+     const perLine = Math.max(1, Math.floor(width / textWidth('x', size, bold)));
+-    return text.length <= perLine ? text : `${text.slice(0, Math.max(0, perLine - 1))}…`;
++    return count(text) <= perLine ? text : `${head(text, perLine - 1)}…`;
+ }
+ 
+ const slotFont = (slot: Slot) => FONT_SIZE[slot.size ?? 'normal'];
+diff --git a/calm-diagram/src/lens/lens.test.ts b/calm-diagram/src/lens/lens.test.ts
+index 44f6f52b3b70bcffa74999ea626349029f02e08a..61191262f9916c6f4b7ee08f01e0739f27c824ac 100644
+--- a/calm-diagram/src/lens/lens.test.ts
++++ b/calm-diagram/src/lens/lens.test.ts
+@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
+ import ELK from 'elkjs/lib/elk.bundled.js';
+ import { describe, expect, it } from 'vitest';
+ import core from './core.json' with { type: 'json' };
+-import { LensDrawing, layoutLens, parseLensReply, type Notation } from './index.js';
++import { LensDrawing, clamp, fitLine, layoutLens, parseLensReply, textWidth, wrap, type Notation } from './index.js';
+ 
+ describe('the lens renderer outside Hub', () => {
+     it('draws a reply with the core notation and a host outline', async () => {
+@@ -18,3 +18,26 @@ describe('the lens renderer outside Hub', () => {
+         expect(svg).toContain('data-overlay-outline="#ff0000"');
+     });
+ });
++
++describe('lens text with characters outside the BMP', () => {
++    // Room for three characters at size 10.
++    const width = 3 * textWidth('x', 10);
++
++    it('counts one code point as one character', () => {
++        expect(textWidth('😀𝄞', 10)).toBe(textWidth('ab', 10));
++        expect(fitLine('😀😀😀', width, 10)).toBe('😀😀😀');
++    });
++
++    it('breaks a long word between code points', () => {
++        expect(wrap('a😀😀😀😀b', width, 10)).toEqual(['a😀😀', '😀😀b']);
++    });
++
++    it('cuts a label between code points', () => {
++        expect(fitLine('a😀😀😀', width, 10)).toBe('a😀…');
++    });
++
++    it('adds the ellipsis to the last visible line between code points', () => {
++        expect(clamp(['one', 'a😀😀', 'two'], 2, width, 10)).toEqual(['one', 'a😀…']);
++        expect(clamp(['😀', 'two'], 1, width, 10)).toEqual(['😀…']);
++    });
++});

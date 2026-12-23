@@ -1,0 +1,101 @@
+diff --git a/calm-plugins/vscode/src/extension/services/local-lens.test.ts b/calm-plugins/vscode/src/extension/services/local-lens.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..36cddba8ab0110348ae55b2d2e0f162e9b9fb3ef
+--- /dev/null
++++ b/calm-plugins/vscode/src/extension/services/local-lens.test.ts
+@@ -0,0 +1,56 @@
++import { describe, expect, it, vi } from 'vitest';
++import { localLensReply } from './local-lens';
++
++const architecture = {
++    nodes: [
++        { 'unique-id': 'customer', 'node-type': 'actor', name: 'Customer' },
++        { 'unique-id': 'orders', 'node-type': 'service', name: 'Orders' },
++        { 'unique-id': 'orders-db', 'node-type': 'database', name: 'Orders DB' },
++    ],
++    relationships: [
++        {
++            'unique-id': 'customer-orders',
++            'relationship-type': { interacts: { actor: 'customer', nodes: ['orders'] } },
++            description: 'Places orders',
++        },
++        {
++            'unique-id': 'orders-db-link',
++            'relationship-type': { connects: { source: { node: 'orders' }, destination: { node: 'orders-db' } } },
++        },
++    ],
++};
++
++describe('localLensReply', () => {
++    it('builds the C4 context view of an unsaved architecture with the default mapping', async () => {
++        const before = JSON.stringify(architecture);
++        const fetchSpy = vi.spyOn(globalThis, 'fetch');
++        const reply = await localLensReply(architecture, { lens: 'c4', level: 'context' }, 'orders');
++
++        expect(reply).toMatchObject({ kind: 'graph', hubApi: 0 });
++        expect(reply.graph.nodes.map((node) => node.id)).toContain('customer');
++        expect(reply.controls[0]).toMatchObject({ type: 'segmented', param: 'level' });
++        expect(JSON.stringify(architecture)).toBe(before);
++        expect(fetchSpy).not.toHaveBeenCalled();
++        fetchSpy.mockRestore();
++    });
++
++    it('keeps the C4 level and scope that the controls send', async () => {
++        const reply = await localLensReply(architecture, { lens: 'c4', level: 'container', scope: 'orders' }, 'orders');
++        expect(reply.title).toContain('Container diagram');
++    });
++
++    it('builds the EA Layers view of the architecture', async () => {
++        const reply = await localLensReply(architecture, { lens: 'ea-layers', view: 'layered' }, 'orders');
++        expect(reply).toMatchObject({ kind: 'graph', hubApi: 0 });
++        expect(reply.graph.nodes.length).toBeGreaterThan(0);
++        expect(reply.controls[0]).toMatchObject({ type: 'segmented', param: 'view' });
++    });
++
++    it('rejects a document that is not a CALM object', async () => {
++        await expect(localLensReply(null, { lens: 'ea-layers' }, 'x')).rejects.toThrow('not a CALM object');
++    });
++
++    it('rejects an architecture whose nodes have no node-type for C4', async () => {
++        await expect(localLensReply({ nodes: [{ 'unique-id': 'a' }] }, { lens: 'c4' }, 'x')).rejects.toThrow();
++    });
++});
+diff --git a/calm-plugins/vscode/src/extension/services/local-lens.ts b/calm-plugins/vscode/src/extension/services/local-lens.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d6c2e478d93ad09121c38772517f329ea51bf54d
+--- /dev/null
++++ b/calm-plugins/vscode/src/extension/services/local-lens.ts
+@@ -0,0 +1,33 @@
++import type { C4ArchitectureInput } from '@finos/calm-models/c4';
++import { c4LensReply, parseLensLevel, type LensReply as C4LensReply } from '../../../../../calm-hub-extensions/c4/src/lens.js';
++import { buildC4Model } from '../../../../../calm-hub-extensions/c4/src/model.js';
++import {
++    layersLensReply,
++    parseView,
++    type CalmArchitecture,
++    type LensReply as LayersLensReply,
++} from '../../../../../calm-hub-extensions/ea-layers/src/lens.js';
++
++export type LocalLensId = 'c4' | 'ea-layers';
++
++export interface LocalLensRequest {
++    lens: LocalLensId;
++    level?: string | null;
++    scope?: string | null;
++    view?: string | null;
++}
++
++export type LocalLensReply = C4LensReply | LayersLensReply;
++
++/**
++ * The C4 or EA Layers lens of an architecture held in the editor. It runs the same lens functions as the Hub
++ * extensions, with the default C4 mapping and no network. The architecture is read only and never sent away.
++ */
++export async function localLensReply(architecture: unknown, request: LocalLensRequest, title: string): Promise<LocalLensReply> {
++    if (!architecture || typeof architecture !== 'object') throw new Error('The architecture is not a CALM object');
++    if (request.lens === 'ea-layers') {
++        return layersLensReply(architecture as CalmArchitecture, parseView(request.view ?? null));
++    }
++    const { model, mapping, calmIds } = await buildC4Model({ document: architecture as C4ArchitectureInput }, 'local', title);
++    return c4LensReply(model, parseLensLevel(request.level ?? null), request.scope ?? null, mapping, calmIds);
++}

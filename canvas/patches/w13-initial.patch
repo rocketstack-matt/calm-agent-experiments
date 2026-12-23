@@ -1,0 +1,2068 @@
+diff --git a/calm-hub-extensions/c4/src/fit.ts b/calm-hub-extensions/c4/src/fit.ts
+index 90c170ed3cc8fa1f73fb891f3d194a005a8d4319..b9e1e2c4be425177aeaefda68a38a737b4ca10f8 100644
+--- a/calm-hub-extensions/c4/src/fit.ts
++++ b/calm-hub-extensions/c4/src/fit.ts
+@@ -1,100 +1 @@
+-// The limits of lens.schema.json for hubApi 0. Hub refuses the whole reply when one field is over its limit.
+-const MAX = { id: 128, calm: 256, calmIds: 32, label: 200, text: 500, technology: 200, title: 200, param: 128, itemLabel: 100, items: 200 } as const;
+-
+-/** Cuts text to `max` UTF-16 units, as Hub counts them, and marks the cut with an ellipsis. */
+-export function clip(value: string, max: number): string {
+-    if (value.length <= max) return value;
+-    const end = /[\uD800-\uDBFF]/.test(value[max - 2]) ? max - 2 : max - 1;
+-    return `${value.slice(0, end)}…`;
+-}
+-
+-function hash(value: string): string {
+-    // FNV-1a, two 32-bit lanes. A clash is resolved by the allocator, so this only spreads the ids.
+-    let a = 0x811c9dc5, b = 0x01000193;
+-    for (let i = 0; i < value.length; i++) {
+-        const c = value.charCodeAt(i);
+-        a = Math.imul(a ^ c, 0x01000193) >>> 0;
+-        b = Math.imul(b ^ c, 0x811c9dc5) >>> 0;
+-    }
+-    return `${a.toString(16).padStart(8, '0')}${b.toString(16).padStart(8, '0')}`;
+-}
+-
+-/**
+- * Gives each id of a reply a lens id of at most 128 units. Ids that fit keep their value, and a long id gets a short
+- * one that no other id of the reply uses, so every reference to it stays joined to it alone.
+- */
+-function idAllocator(ids: Iterable<string>): (id: string) => string {
+-    const all = [...new Set(ids)];
+-    const used = new Set(all.filter((id) => id.length <= MAX.id));
+-    const short = new Map<string, string>();
+-    for (const id of all.filter((id) => id.length > MAX.id)) {
+-        let candidate = `${clip(id, 100)}#${hash(id)}`;
+-        for (let n = 2; used.has(candidate); n++) candidate = `${clip(id, 100)}#${hash(id)}-${n}`;
+-        used.add(candidate);
+-        short.set(id, candidate);
+-    }
+-    return (id) => short.get(id) ?? id;
+-}
+-
+-const fitCalm = (calm?: string[]) => calm?.filter((id) => id.length <= MAX.calm).slice(0, MAX.calmIds);
+-const fitsParams = (params: Record<string, string>) => Object.values(params).every((value) => value.length <= MAX.param);
+-
+-interface Fittable {
+-    title: string;
+-    graph: {
+-        groups: { id: string; label: string; parent?: string; calm?: string[] }[];
+-        nodes: { id: string; label: string; metadata?: string; description?: string; tooltip?: string; group?: string; calm?: string[]; link?: { params: Record<string, string> } }[];
+-        edges: { id: string; source: string; target: string; label?: string; technology?: string; tooltip?: string; calm?: string[] }[];
+-    };
+-    controls: { value?: string; items: { value: string; label: string }[] }[];
+-}
+-
+-/** Keeps a reply inside the limits of the lens schema, whatever the length of the CALM text and ids. */
+-export function fitLensReply<R extends Fittable>(reply: R): R {
+-    const { groups: rawGroups, nodes: rawNodes, edges: rawEdges } = reply.graph;
+-    const fitId = idAllocator([
+-        ...rawGroups.flatMap((group) => [group.id, ...(group.parent === undefined ? [] : [group.parent])]),
+-        ...rawNodes.flatMap((node) => [node.id, ...(node.group === undefined ? [] : [node.group])]),
+-        ...rawEdges.flatMap((edge) => [edge.id, edge.source, edge.target]),
+-    ]);
+-    const groups = rawGroups.map(({ calm, ...group }) => ({
+-        ...group,
+-        id: fitId(group.id),
+-        label: clip(group.label || group.id, MAX.label),
+-        ...(group.parent !== undefined && { parent: fitId(group.parent) }),
+-        ...(fitCalm(calm)?.length && { calm: fitCalm(calm) }),
+-    }));
+-    const nodes = rawNodes.map(({ calm, link, ...node }) => ({
+-        ...node,
+-        id: fitId(node.id),
+-        label: clip(node.label || node.id, MAX.label),
+-        ...(node.metadata !== undefined && { metadata: clip(node.metadata, MAX.text) }),
+-        ...(node.description !== undefined && { description: clip(node.description, MAX.text) }),
+-        ...(node.tooltip !== undefined && { tooltip: clip(node.tooltip, MAX.text) }),
+-        ...(node.group !== undefined && { group: fitId(node.group) }),
+-        ...(fitCalm(calm)?.length && { calm: fitCalm(calm) }),
+-        // A scope that is too long for a view parameter cannot be opened.
+-        ...(link && fitsParams(link.params) && { link }),
+-    }));
+-    const edges = rawEdges.map(({ calm, ...edge }) => ({
+-        ...edge,
+-        id: fitId(edge.id),
+-        source: fitId(edge.source),
+-        target: fitId(edge.target),
+-        ...(edge.label !== undefined && { label: clip(edge.label, MAX.text) }),
+-        ...(edge.technology !== undefined && { technology: clip(edge.technology, MAX.technology) }),
+-        ...(edge.tooltip !== undefined && { tooltip: clip(edge.tooltip, MAX.text) }),
+-        ...(fitCalm(calm)?.length && { calm: fitCalm(calm) }),
+-    }));
+-    const controls = reply.controls.flatMap((control) => {
+-        if (control.value !== undefined && control.value.length > MAX.param) return [];
+-        const fitting = control.items.filter((item) => item.value !== '' && item.value.length <= MAX.param);
+-        // A list over the limit keeps its first items and the item that is open.
+-        const open = fitting.find((item) => item.value === control.value);
+-        const kept = fitting.length <= MAX.items ? fitting
+-            : [...fitting.filter((item) => item !== open).slice(0, open ? MAX.items - 1 : MAX.items), ...(open ? [open] : [])];
+-        const items = kept.map((item) => ({ ...item, label: clip(item.label || item.value, MAX.itemLabel) }));
+-        return items.length > 0 ? [{ ...control, items }] : [];
+-    });
+-    return { ...reply, title: clip(reply.title, MAX.title), graph: { groups, nodes, edges }, controls } as R;
+-}
++export * from '@finos/calm-models/lens/c4-fit';
+diff --git a/calm-hub-extensions/c4/src/lens.ts b/calm-hub-extensions/c4/src/lens.ts
+index 5c5a41d264c486743aa619aef1bda403d7745581..1d65916218366f76a4f74d8f9ce662854d6b0dad 100644
+--- a/calm-hub-extensions/c4/src/lens.ts
++++ b/calm-hub-extensions/c4/src/lens.ts
+@@ -1,276 +1,2 @@
+-import {
+-    C4_IMPLICIT_SYSTEM_ID,
+-    C4_LEVELS,
+-    c4ChainOf,
+-    c4Scopes,
+-    c4View,
+-    type C4Element,
+-    type C4Level,
+-    type C4Model,
+-    type C4View,
+-} from '@finos/calm-models/c4';
+-import { fitLensReply } from './fit.js';
+-
+-// The lens reply of hubApi 0 (calm-hub lens.schema.json), with only the fields that this lens sends.
+-export interface GraphNode {
+-    id: string;
+-    label: string;
+-    metadata?: string;
+-    description?: string;
+-    tags: string[];
+-    badges?: { text: string; tone: 'neutral' | 'warning' }[];
+-    group?: string;
+-    calm?: string[];
+-    link?: { params: Record<string, string> };
+-    tooltip?: string;
+-}
+-
+-export interface GraphGroup {
+-    id: string;
+-    label: string;
+-    parent?: string;
+-    tags: string[];
+-    calm?: string[];
+-}
+-
+-export interface GraphEdge {
+-    id: string;
+-    source: string;
+-    target: string;
+-    label?: string;
+-    technology?: string;
+-    tags: string[];
+-    tooltip?: string;
+-    calm?: string[];
+-}
+-
+-type Block =
+-    | { type: 'alert'; tone: 'info' | 'warning' | 'negative'; text: string }
+-    | { type: 'table'; columns: string[]; rows: string[][] };
+-
+-export interface LensReply {
+-    hubApi: 0;
+-    kind: 'graph';
+-    title: string;
+-    layout: { algorithm: 'layered'; direction: 'down' };
+-    graph: { groups: GraphGroup[]; nodes: GraphNode[]; edges: GraphEdge[] };
+-    controls: (
+-        | { type: 'segmented'; param: 'level'; label: string; items: { value: string; label: string }[] }
+-        | { type: 'select'; param: 'scope'; label: string; value: string; items: { value: string; label: string }[] }
+-    )[];
+-    panels: { title: string; blocks: Block[] }[];
+-}
+-
+-/** Where the C4 mapping came from, for the notes. */
+-export interface MappingSource {
+-    id: string;
+-    namespace?: string;
+-    conventionId?: number;
+-    version?: string;
+-    inherited?: boolean;
+-}
+-
+-export const LEVEL_LABEL: Record<C4Level, string> = {
+-    context: 'Context',
+-    container: 'Container',
+-    component: 'Component',
+-    deployment: 'Deployment',
+-};
+-
+-const KIND_TAG: Record<string, string> = {
+-    person: 'Person',
+-    'software-system': 'Software System',
+-    container: 'Container',
+-    component: 'Component',
+-};
+-
+-const NODE_TYPE_TAG: Record<string, string> = { database: 'Database', webclient: 'Web Browser' };
+-
+-const EXTERNAL_LABEL: Record<string, string> = {
+-    'outside-enterprise': 'Outside the enterprise',
+-    'mapped-external': 'External type',
+-    'other-team': 'Another team',
+-};
+-
+-export function parseLensLevel(value: string | null): C4Level {
+-    return C4_LEVELS.find((level) => level === value) ?? 'context';
+-}
+-
+-function metadata(element: C4Element): string {
+-    const kind = element.source === 'implicit' ? 'Software System, implicit' : (KIND_TAG[element.kind] ?? element.kind);
+-    return `[${kind}${element.nodeType ? `: ${element.nodeType}` : ''}]`;
+-}
+-
+-/** The level and scope that a click on the element opens, or undefined when it has nothing inside. */
+-function drillDown(element: C4Element, openable: Set<string>, view: C4View): Record<string, string> | undefined {
+-    if (!openable.has(element.id) || (element.id === view.scope?.id && view.level !== 'context')) return undefined;
+-    return { level: element.kind === 'container' ? 'component' : 'container', scope: element.id };
+-}
+-
+-function node(element: C4Element, view: C4View, openable: Set<string>, calmIds: ReadonlySet<string>, group?: string): GraphNode {
+-    const tags = ['Element', KIND_TAG[element.kind] ?? element.kind];
+-    const nodeTypeTag = NODE_TYPE_TAG[element.nodeType];
+-    if (nodeTypeTag) tags.push(nodeTypeTag);
+-    if (element.external.length > 0) tags.push('External');
+-    const guessed = element.source === 'structure';
+-    if (guessed) tags.push('Guessed');
+-    const badges: GraphNode['badges'] = [
+-        ...element.external.map((reason) => ({ text: EXTERNAL_LABEL[reason] ?? reason, tone: 'neutral' as const })),
+-        ...(guessed ? [{ text: 'Guessed', tone: 'warning' as const }] : []),
+-    ];
+-    const link = drillDown(element, openable, view);
+-    return {
+-        id: element.id,
+-        label: element.name,
+-        metadata: metadata(element),
+-        ...(element.description && { description: element.description }),
+-        tags,
+-        ...(badges.length > 0 && { badges }),
+-        ...(group && { group }),
+-        ...(calmIds.has(element.id) && { calm: [element.id] }),
+-        ...(link && { link: { params: link } }),
+-        ...(element.notes.length > 0 && { tooltip: element.notes.join('\n') }),
+-    };
+-}
+-
+-/** The groups of a view: the scope's boundary, the enterprise boundary, or the deployment nodes. */
+-function grouping(view: C4View, model: C4Model, calmIds: ReadonlySet<string>): { groups: GraphGroup[]; groupOf: Map<string, string> } {
+-    const groupOf = new Map<string, string>();
+-    if (view.deployments) {
+-        const hosts = new Set(view.deployments.map(({ node }) => node.id));
+-        const parentOf = new Map<string, string>();
+-        for (const { node, hosted } of view.deployments) {
+-            for (const child of hosted) if (hosts.has(child.id)) parentOf.set(child.id, node.id);
+-        }
+-        // A deployed-in cycle has no top, so each node in it is drawn at the top level.
+-        const inCycle = (id: string) => {
+-            for (let up = parentOf.get(id), steps = 0; up !== undefined && steps <= parentOf.size; up = parentOf.get(up), steps++) {
+-                if (up === id) return true;
+-            }
+-            return false;
+-        };
+-        const groups = view.deployments.map(({ node, hosted }) => {
+-            for (const element of hosted) if (!hosts.has(element.id) || inCycle(element.id)) groupOf.set(element.id, `deployment:${node.id}`);
+-            const parent = parentOf.get(node.id);
+-            return {
+-                id: `deployment:${node.id}`,
+-                label: `${node.name} [Deployment Node${node.nodeType ? `: ${node.nodeType}` : ''}]`,
+-                ...(parent !== undefined && !inCycle(node.id) && { parent: `deployment:${parent}` }),
+-                tags: ['Deployment Node'],
+-                ...(calmIds.has(node.id) && { calm: [node.id] }),
+-            };
+-        });
+-        return { groups, groupOf };
+-    }
+-    if (view.level !== 'context' && view.scope) {
+-        const scope = view.scope;
+-        const id = `boundary:${scope.id}`;
+-        for (const element of view.inside) groupOf.set(element.id, id);
+-        const kind = KIND_TAG[scope.kind] ?? scope.kind;
+-        return {
+-            groups: [{
+-                id, label: `${scope.name} [${kind}]`, tags: [`${kind} Boundary`],
+-                ...(calmIds.has(scope.id) && { calm: [scope.id] }),
+-            }],
+-            groupOf,
+-        };
+-    }
+-    const boundary = [...model.elements.values()].find((element) => element.kind === 'enterprise-boundary');
+-    const inEnterprise = (element: C4Element) => !element.external.includes('outside-enterprise') && !element.external.includes('mapped-external');
+-    const members = boundary ? view.outside.filter(inEnterprise) : [];
+-    if (!boundary || members.length === 0) return { groups: [], groupOf };
+-    for (const element of members) groupOf.set(element.id, `enterprise:${boundary.id}`);
+-    return { groups: [{ id: `enterprise:${boundary.id}`, label: boundary.name, tags: ['Enterprise Boundary'], ...(calmIds.has(boundary.id) && { calm: [boundary.id] }) }], groupOf };
+-}
+-
+-function notes(model: C4Model, source: MappingSource, empty: string | undefined): LensReply['panels'] {
+-    const name = (id: string) => model.elements.get(id)?.name ?? id;
+-    const guessed = [...model.elements.values()].filter((element) => element.source === 'structure');
+-    const elementNotes = [...model.elements.values()].flatMap((element) => element.notes.map((text) => [element.name, text]));
+-    const from = source.conventionId === undefined
+-        ? 'the default mapping of the C4 standard'
+-        : `convention ${source.conventionId} version ${source.version} of namespace ${source.namespace}${source.inherited ? ', inherited' : ''}`;
+-    const blocks: Block[] = [{ type: 'alert', tone: 'info', text: `C4 mapping ${source.id}, from ${from}.` }];
+-    if (empty) blocks.push({ type: 'alert', tone: 'info', text: empty });
+-    if (guessed.length > 0) {
+-        blocks.push({
+-            type: 'alert', tone: 'warning',
+-            text: `${guessed.length} element${guessed.length === 1 ? '' : 's'} with a node type that the mapping does not name. The lens guessed the kind from the structure.`,
+-        });
+-    }
+-    if (model.conflicts.length > 0) {
+-        blocks.push({ type: 'table', columns: ['Element', 'Conflict'], rows: model.conflicts.map((conflict) => [name(conflict.element), conflict.message]) });
+-    }
+-    if (elementNotes.length > 0) blocks.push({ type: 'table', columns: ['Element', 'Note'], rows: elementNotes });
+-    return [{ title: 'C4 notes', blocks }];
+-}
+-
+-/**
+- * Builds the lens reply for one level and scope of the model. An unknown scope falls back to the first one.
+- * `calmIds` are the nodes and relationships of the open architecture. A lens element names only these in `calm`, so
+- * a click selects them on the CALM diagram and Hub draws their decorators on it.
+- */
+-export function c4LensReply(
+-    model: C4Model,
+-    level: C4Level,
+-    requestedScope: string | null,
+-    source: MappingSource,
+-    calmIds: ReadonlySet<string> = new Set([
+-        ...[...model.elements.keys()].filter((id) => id !== C4_IMPLICIT_SYSTEM_ID),
+-        ...model.relationships.flatMap((relationship) => relationship.ids),
+-    ]),
+-): LensReply {
+-    const scopes = c4Scopes(model, level);
+-    const scope = scopes.find((element) => element.id === requestedScope) ?? scopes[0];
+-    const view = c4View(model, level, scope?.id);
+-    const openable = new Set([...c4Scopes(model, 'container'), ...c4Scopes(model, 'component')].map((element) => element.id));
+-    const { groups, groupOf } = grouping(view, model, calmIds);
+-    const elements = view.deployments
+-        ? [...new Map([...view.deployments.flatMap(({ hosted }) => hosted), ...view.outside].map((e) => [e.id, e])).values()]
+-        : [...view.inside, ...view.outside];
+-    const groupIds = new Set(groups.map((group) => group.id));
+-    const used = new Set(groupOf.values());
+-    const hasContent = (group: GraphGroup): boolean => used.has(group.id) || groups.some((child) => child.parent === group.id && hasContent(child));
+-    // A deployment node that holds others is a group, unless it is in a deployed-in cycle.
+-    const drawn = elements.filter((element) => groupOf.has(element.id) || !groupIds.has(`deployment:${element.id}`));
+-    const nodes = drawn.map((element) => node(element, view, openable, calmIds, groupOf.get(element.id)));
+-    const ids = new Set(nodes.map((entry) => entry.id));
+-    const edges = view.relationships
+-        .filter((relationship) => ids.has(relationship.source) && ids.has(relationship.target))
+-        .map((relationship) => {
+-            // An edge stands for each CALM relationship that it merges or lifts.
+-            const calm = relationship.ids.filter((id) => calmIds.has(id));
+-            return {
+-                id: `${relationship.source}->${relationship.target}`,
+-                source: relationship.source,
+-                target: relationship.target,
+-                ...(relationship.label && { label: relationship.label }),
+-                ...(relationship.technology && { technology: relationship.technology }),
+-                tags: ['Relationship'],
+-                ...(relationship.count > 1 && { tooltip: `${relationship.count} CALM relationships` }),
+-                ...(calm.length > 0 && { calm }),
+-            };
+-        });
+-    const chain = scope && level !== 'context' && level !== 'deployment' ? c4ChainOf(model, scope.id).map((id) => model.elements.get(id)!.name) : [];
+-    const empty = nodes.length > 0 ? undefined : level === 'deployment'
+-        ? 'Nothing in this architecture is deployed in a deployment node.'
+-        : `No ${level} diagram: nothing in this architecture is at this level.`;
+-    const controls: LensReply['controls'] = [
+-        { type: 'segmented', param: 'level', label: 'Level', items: C4_LEVELS.map((value) => ({ value, label: LEVEL_LABEL[value] })) },
+-    ];
+-    if (level !== 'deployment' && scopes.length > 1) {
+-        controls.push({
+-            type: 'select', param: 'scope', label: level === 'component' ? 'Container' : 'System', value: scope!.id,
+-            items: scopes.map((element) => ({ value: element.id, label: element.name })),
+-        });
+-    }
+-    return fitLensReply({
+-        hubApi: 0,
+-        kind: 'graph',
+-        title: [`${LEVEL_LABEL[level]} diagram`, ...(chain.length ? [chain.join(' › ')] : scope && level === 'context' ? [scope.name] : [])].join(': '),
+-        layout: { algorithm: 'layered', direction: 'down' },
+-        graph: { groups: groups.filter(hasContent), nodes, edges },
+-        controls,
+-        panels: notes(model, source, empty),
+-    });
+-}
++// The C4 lens lives in calm-models, so the VS Code extension draws the same reply. This file keeps the service's imports.
++export * from '@finos/calm-models/lens/c4';
+diff --git a/calm-hub-extensions/ea-layers/Dockerfile b/calm-hub-extensions/ea-layers/Dockerfile
+index eb6f13c18fdf457dbb267d43b09616368d31e1e1..2f33355aa09e249b08801982605e676455e7ef25 100644
+--- a/calm-hub-extensions/ea-layers/Dockerfile
++++ b/calm-hub-extensions/ea-layers/Dockerfile
+@@ -4,15 +4,18 @@ FROM node:26.15.1-alpine AS build
+ 
+ WORKDIR /src
+ COPY package.json package-lock.json .npmrc tsconfig.base.json ./
++COPY calm-models/ calm-models/
+ COPY calm-hub-extensions/ea-layers/ calm-hub-extensions/ea-layers/
+-# Only this workspace: npm ci accepts the root lockfile without the folders of the others.
+-RUN npm ci --workspace calm-hub-extensions/ea-layers --include-workspace-root=false --ignore-scripts \
++# Only the two workspaces: npm ci accepts the root lockfile without the folders of the others.
++RUN npm ci --workspace calm-models --workspace calm-hub-extensions/ea-layers --include-workspace-root=false --ignore-scripts \
++    && npm run build --workspace calm-models \
+     && npm run build --workspace calm-hub-extensions/ea-layers
+ 
+ FROM node:26.15.1-alpine
+ 
+ WORKDIR /opt/calm-hub-ea-layers
+ COPY --from=build /src/calm-hub-extensions/ea-layers/extension.json /src/calm-hub-extensions/ea-layers/notation.json ./
++# dist/main.js has calm-models in it, so the image needs no node_modules.
+ COPY --from=build /src/calm-hub-extensions/ea-layers/dist/ dist/
+ 
+ # The service copies extension.json and notation.json here at each start, for a Hub that reads this folder from a
+diff --git a/calm-hub-extensions/ea-layers/package.json b/calm-hub-extensions/ea-layers/package.json
+index 47d1085b1f7ec425992ff25c3b55f1cc4ee29a9e..767eab792e16fca5be8d76c2d058066e2bac6b77 100644
+--- a/calm-hub-extensions/ea-layers/package.json
++++ b/calm-hub-extensions/ea-layers/package.json
+@@ -22,6 +22,7 @@
+         "node": ">=22.12.0 <26 || >=26.15.1 <27.0.0-0 || >=27.0.0-alpha.0.4.0"
+     },
+     "devDependencies": {
++        "@finos/calm-models": "file:../../calm-models",
+         "ajv": "^8.18.0",
+         "@types/node": "^26",
+         "@typescript-eslint/eslint-plugin": "^8.0.0",
+diff --git a/calm-hub-extensions/ea-layers/src/fit.ts b/calm-hub-extensions/ea-layers/src/fit.ts
+index fad7b71bcc76a62d7244cb882f0721e2d19cda8b..f04101463b0d5ca93dbf6eddbe74a0a702f85a9b 100644
+--- a/calm-hub-extensions/ea-layers/src/fit.ts
++++ b/calm-hub-extensions/ea-layers/src/fit.ts
+@@ -1,100 +1 @@
+-// The limits of lens.schema.json for hubApi 0. Hub refuses the whole reply when one field is over its limit.
+-const MAX = { id: 128, calm: 256, label: 200, text: 500, technology: 200, title: 200, param: 128, itemLabel: 100, items: 200 } as const;
+-
+-/** Cuts text to `max` UTF-16 units, as Hub counts them, and marks the cut with an ellipsis. */
+-export function clip(value: string, max: number): string {
+-    if (value.length <= max) return value;
+-    const end = /[\uD800-\uDBFF]/.test(value[max - 2]) ? max - 2 : max - 1;
+-    return `${value.slice(0, end)}…`;
+-}
+-
+-function hash(value: string): string {
+-    // FNV-1a, two 32-bit lanes. A clash is resolved by the allocator, so this only spreads the ids.
+-    let a = 0x811c9dc5, b = 0x01000193;
+-    for (let i = 0; i < value.length; i++) {
+-        const c = value.charCodeAt(i);
+-        a = Math.imul(a ^ c, 0x01000193) >>> 0;
+-        b = Math.imul(b ^ c, 0x811c9dc5) >>> 0;
+-    }
+-    return `${a.toString(16).padStart(8, '0')}${b.toString(16).padStart(8, '0')}`;
+-}
+-
+-/**
+- * Gives each id of a reply a lens id of at most 128 units. Ids that fit keep their value, and a long id gets a short
+- * one that no other id of the reply uses, so every reference to it stays joined to it alone.
+- */
+-function idAllocator(ids: Iterable<string>): (id: string) => string {
+-    const all = [...new Set(ids)];
+-    const used = new Set(all.filter((id) => id.length <= MAX.id));
+-    const short = new Map<string, string>();
+-    for (const id of all.filter((id) => id.length > MAX.id)) {
+-        let candidate = `${clip(id, 100)}#${hash(id)}`;
+-        for (let n = 2; used.has(candidate); n++) candidate = `${clip(id, 100)}#${hash(id)}-${n}`;
+-        used.add(candidate);
+-        short.set(id, candidate);
+-    }
+-    return (id) => short.get(id) ?? id;
+-}
+-
+-const fitCalm = (calm?: string[]) => calm?.filter((id) => id.length <= MAX.calm);
+-const fitsParams = (params: Record<string, string>) => Object.values(params).every((value) => value.length <= MAX.param);
+-
+-interface Fittable {
+-    title: string;
+-    graph: {
+-        groups: { id: string; label: string; parent?: string; calm?: string[] }[];
+-        nodes: { id: string; label: string; metadata?: string; description?: string; tooltip?: string; group?: string; calm?: string[]; link?: { params: Record<string, string> } }[];
+-        edges: { id: string; source: string; target: string; label?: string; technology?: string; tooltip?: string; calm?: string[] }[];
+-    };
+-    controls: { value?: string; items: { value: string; label: string }[] }[];
+-}
+-
+-/** Keeps a reply inside the limits of the lens schema, whatever the length of the CALM text and ids. */
+-export function fitLensReply<R extends Fittable>(reply: R): R {
+-    const { groups: rawGroups, nodes: rawNodes, edges: rawEdges } = reply.graph;
+-    const fitId = idAllocator([
+-        ...rawGroups.flatMap((group) => [group.id, ...(group.parent === undefined ? [] : [group.parent])]),
+-        ...rawNodes.flatMap((node) => [node.id, ...(node.group === undefined ? [] : [node.group])]),
+-        ...rawEdges.flatMap((edge) => [edge.id, edge.source, edge.target]),
+-    ]);
+-    const groups = rawGroups.map(({ calm, ...group }) => ({
+-        ...group,
+-        id: fitId(group.id),
+-        label: clip(group.label || group.id, MAX.label),
+-        ...(group.parent !== undefined && { parent: fitId(group.parent) }),
+-        ...(fitCalm(calm)?.length && { calm: fitCalm(calm) }),
+-    }));
+-    const nodes = rawNodes.map(({ calm, link, ...node }) => ({
+-        ...node,
+-        id: fitId(node.id),
+-        label: clip(node.label || node.id, MAX.label),
+-        ...(node.metadata !== undefined && { metadata: clip(node.metadata, MAX.text) }),
+-        ...(node.description !== undefined && { description: clip(node.description, MAX.text) }),
+-        ...(node.tooltip !== undefined && { tooltip: clip(node.tooltip, MAX.text) }),
+-        ...(node.group !== undefined && { group: fitId(node.group) }),
+-        ...(fitCalm(calm)?.length && { calm: fitCalm(calm) }),
+-        // A scope that is too long for a view parameter cannot be opened.
+-        ...(link && fitsParams(link.params) && { link }),
+-    }));
+-    const edges = rawEdges.map(({ calm, ...edge }) => ({
+-        ...edge,
+-        id: fitId(edge.id),
+-        source: fitId(edge.source),
+-        target: fitId(edge.target),
+-        ...(edge.label !== undefined && { label: clip(edge.label, MAX.text) }),
+-        ...(edge.technology !== undefined && { technology: clip(edge.technology, MAX.technology) }),
+-        ...(edge.tooltip !== undefined && { tooltip: clip(edge.tooltip, MAX.text) }),
+-        ...(fitCalm(calm)?.length && { calm: fitCalm(calm) }),
+-    }));
+-    const controls = reply.controls.flatMap((control) => {
+-        if (control.value !== undefined && control.value.length > MAX.param) return [];
+-        const fitting = control.items.filter((item) => item.value !== '' && item.value.length <= MAX.param);
+-        // A list over the limit keeps its first items and the item that is open.
+-        const open = fitting.find((item) => item.value === control.value);
+-        const kept = fitting.length <= MAX.items ? fitting
+-            : [...fitting.filter((item) => item !== open).slice(0, open ? MAX.items - 1 : MAX.items), ...(open ? [open] : [])];
+-        const items = kept.map((item) => ({ ...item, label: clip(item.label || item.value, MAX.itemLabel) }));
+-        return items.length > 0 ? [{ ...control, items }] : [];
+-    });
+-    return { ...reply, title: clip(reply.title, MAX.title), graph: { groups, nodes, edges }, controls } as R;
+-}
++export * from '@finos/calm-models/lens/layers-fit';
+diff --git a/calm-hub-extensions/ea-layers/src/lens.ts b/calm-hub-extensions/ea-layers/src/lens.ts
+index 2010d730802d511885e5302a886371fd54ff6382..912b2924b00def66085bb4a5ee77822f9fadd14c 100644
+--- a/calm-hub-extensions/ea-layers/src/lens.ts
++++ b/calm-hub-extensions/ea-layers/src/lens.ts
+@@ -1,223 +1,2 @@
+-import { fitLensReply } from './fit.js';
+-
+-// The CALM fields that this lens reads. It needs no CALM library: an architecture is plain JSON.
+-export interface CalmNode {
+-    'unique-id': string;
+-    'node-type': string;
+-    name?: string;
+-    description?: string;
+-}
+-
+-export interface CalmRelationship {
+-    'unique-id': string;
+-    description?: string;
+-    protocol?: unknown;
+-    'relationship-type': {
+-        connects?: { source: { node: string }; destination: { node: string } };
+-        interacts?: { actor: string; nodes: string[] };
+-        'composed-of'?: { container: string; nodes: string[] };
+-        'deployed-in'?: { container: string; nodes: string[] };
+-    };
+-}
+-
+-export interface CalmArchitecture {
+-    nodes?: CalmNode[];
+-    relationships?: CalmRelationship[];
+-}
+-
+-// The lens reply of hubApi 0 (calm-hub lens.schema.json), with only the fields that this lens sends.
+-export interface GraphNode {
+-    id: string;
+-    label: string;
+-    tags: string[];
+-    badges?: { text: string; tone: 'warning' }[];
+-    group?: string;
+-    calm: string[];
+-    tooltip?: string;
+-}
+-
+-export interface GraphGroup {
+-    id: string;
+-    label: string;
+-    parent?: string;
+-    tags: string[];
+-    calm?: string[];
+-}
+-
+-export interface GraphEdge {
+-    id: string;
+-    source: string;
+-    target: string;
+-    label?: string;
+-    technology?: string;
+-    tags: string[];
+-    calm: string[];
+-}
+-
+-type Block =
+-    | { type: 'alert'; tone: 'info' | 'warning'; text: string }
+-    | { type: 'table'; columns: string[]; rows: string[][] };
+-
+-export interface LensReply {
+-    hubApi: 0;
+-    kind: 'graph';
+-    title: string;
+-    layout: { algorithm: 'layered'; direction: 'up' | 'right' };
+-    graph: { groups: GraphGroup[]; nodes: GraphNode[]; edges: GraphEdge[] };
+-    controls: { type: 'segmented'; param: 'view'; label: string; items: { value: View; label: string }[] }[];
+-    panels: { title: string; blocks: Block[] }[];
+-}
+-
+-export const VIEWS = ['layered', 'application'] as const;
+-export type View = (typeof VIEWS)[number];
+-
+-const VIEW_LABEL: Record<View, string> = { layered: 'Layered', application: 'Application cooperation' };
+-
+-export function parseView(value: string | null): View {
+-    return VIEWS.find((view) => view === value) ?? 'layered';
+-}
+-
+-type Layer = 'Business' | 'Application' | 'Technology';
+-
+-interface ElementKind {
+-    element: string;
+-    layer?: Layer;
+-}
+-
+-/** The element of the ArchiMate® notation that each CALM node type stands for. A tag of the notation has the same name. */
+-export const ELEMENT_OF: Readonly<Record<string, ElementKind>> = {
+-    actor: { element: 'Business Actor', layer: 'Business' },
+-    system: { element: 'Application Component', layer: 'Application' },
+-    service: { element: 'Application Component', layer: 'Application' },
+-    webclient: { element: 'Application Interface', layer: 'Application' },
+-    'data-asset': { element: 'Data Object', layer: 'Application' },
+-    database: { element: 'System Software', layer: 'Technology' },
+-    ldap: { element: 'Technology Service', layer: 'Technology' },
+-    network: { element: 'Communication Network', layer: 'Technology' },
+-    ecosystem: { element: 'Grouping' },
+-};
+-
+-// A node type that the table does not name is most often a service of the team's own vocabulary.
+-const GUESSED: ElementKind = { element: 'Application Component', layer: 'Application' };
+-const LAYERS: Layer[] = ['Business', 'Application', 'Technology'];
+-
+-// True when `inner` is `outer`, or is inside it: nesting `outer` in `inner` would then make a cycle.
+-function contains(containerOf: ReadonlyMap<string, string>, outer: string, inner: string): boolean {
+-    for (let id: string | undefined = inner; id !== undefined; id = containerOf.get(id)) if (id === outer) return true;
+-    return false;
+-}
+-
+-const kindOf = (node: CalmNode) => (Object.hasOwn(ELEMENT_OF, node['node-type']) ? ELEMENT_OF[node['node-type']] : undefined);
+-
+-/**
+- * The layers lens of an architecture.
+- * - `layered`: every element in its business, application or technology layer, with composition as an edge.
+- * - `application`: the application layer only, with composition drawn as nesting.
+- */
+-export function layersLensReply(architecture: CalmArchitecture, view: View): LensReply {
+-    const nodes = architecture.nodes ?? [];
+-    const relationships = architecture.relationships ?? [];
+-    const kinds = new Map(nodes.map((node) => [node['unique-id'], kindOf(node) ?? GUESSED]));
+-    const guessed = nodes.filter((node) => !kindOf(node));
+-
+-    // In the application view, a container of application elements is a group around them, not a node.
+-    const containerOf = new Map<string, string>();
+-    if (view === 'application') {
+-        for (const relationship of relationships) {
+-            const composed = relationship['relationship-type']['composed-of'];
+-            if (!composed || kinds.get(composed.container)?.layer === 'Technology') continue;
+-            for (const part of composed.nodes) {
+-                if (kinds.get(part)?.layer !== 'Application' || containerOf.has(part) || contains(containerOf, part, composed.container)) continue;
+-                containerOf.set(part, composed.container);
+-            }
+-        }
+-    }
+-    const containers = new Set(containerOf.values());
+-    const groupId = (id: string) => `group:${id}`;
+-
+-    const shown = nodes.filter((node) => view === 'layered' || (kinds.get(node['unique-id'])?.layer === 'Application' && !containers.has(node['unique-id'])));
+-    const layerOf = (id: string) => (view === 'layered' ? kinds.get(id)?.layer : undefined);
+-    const usedLayers = LAYERS.filter((layer) => shown.some((node) => layerOf(node['unique-id']) === layer));
+-    const byId = new Map(nodes.map((node) => [node['unique-id'], node]));
+-
+-    const groups: GraphGroup[] = [
+-        ...usedLayers.map((layer) => ({ id: `layer:${layer}`, label: `${layer} layer`, tags: [`${layer} Layer`] })),
+-        ...[...containers].map((id) => ({
+-            id: groupId(id),
+-            label: byId.get(id)?.name ?? id,
+-            ...(containerOf.has(id) && { parent: groupId(containerOf.get(id)!) }),
+-            tags: [kinds.get(id)!.element],
+-            calm: [id],
+-        })),
+-    ];
+-
+-    const graphNodes: GraphNode[] = shown.map((node) => {
+-        const id = node['unique-id'];
+-        const { element, layer } = kinds.get(id)!;
+-        const isGuessed = guessed.includes(node);
+-        const group = view === 'layered' ? (layer && `layer:${layer}`) : containerOf.has(id) ? groupId(containerOf.get(id)!) : undefined;
+-        const tooltip = [`${element} (CALM ${node['node-type']})`, node.description].filter(Boolean).join('. ');
+-        return {
+-            id,
+-            label: node.name ?? id,
+-            tags: [...(layer ? [layer] : []), element, ...(isGuessed ? ['Guessed'] : [])],
+-            ...(isGuessed && { badges: [{ text: 'Type guessed', tone: 'warning' as const }] }),
+-            ...(group && { group }),
+-            calm: [id],
+-            tooltip,
+-        };
+-    });
+-
+-    const drawn = new Set(graphNodes.map((node) => node.id));
+-    const endpoint = (id: string) => (containers.has(id) ? groupId(id) : drawn.has(id) ? id : undefined);
+-    const edges = new Map<string, GraphEdge>();
+-    const add = (id: string, from: string, to: string, tag: string, relationship: CalmRelationship) => {
+-        const [source, target] = [endpoint(from), endpoint(to)];
+-        if (!source || !target || source === target || edges.has(id)) return;
+-        edges.set(id, {
+-            id, source, target, tags: [tag], calm: [relationship['unique-id']],
+-            ...(relationship.description && { label: relationship.description }),
+-            ...(typeof relationship.protocol === 'string' && relationship.protocol && { technology: relationship.protocol }),
+-        });
+-    };
+-
+-    for (const relationship of relationships) {
+-        const type = relationship['relationship-type'];
+-        const id = relationship['unique-id'];
+-        if (type.connects) {
+-            const { source: { node: from }, destination: { node: to } } = type.connects;
+-            const isData = (node: string) => kinds.get(node)?.element === 'Data Object';
+-            // Access goes from the element to the data that it uses. Serving points from the provider to the element
+-            // that uses it, so a CALM connection turns round.
+-            if (isData(to) || isData(from)) add(id, isData(to) ? from : to, isData(to) ? to : from, 'Access', relationship);
+-            else add(id, to, from, 'Serving', relationship);
+-        }
+-        for (const node of type.interacts?.nodes ?? []) add(`${id}:${node}`, node, type.interacts!.actor, 'Serving', relationship);
+-        if (view === 'layered') {
+-            for (const part of type['composed-of']?.nodes ?? []) add(`${id}:${part}`, type['composed-of']!.container, part, 'Composition', relationship);
+-        }
+-        for (const node of type['deployed-in']?.nodes ?? []) add(`${id}:${node}`, type['deployed-in']!.container, node, 'Assignment', relationship);
+-    }
+-
+-    const notes: Block[] = [
+-        { type: 'alert', tone: 'info', text: 'A serving relationship points from the provider to the element that uses it, as the ArchiMate® notation draws it. So it runs against the CALM connection.' },
+-    ];
+-    if (graphNodes.length === 0) notes.push({ type: 'alert', tone: 'info', text: 'This architecture has no application elements to show.' });
+-    if (guessed.length > 0) {
+-        const types = [...new Set(guessed.map((node) => node['node-type']))].sort().join(', ');
+-        notes.push({ type: 'alert', tone: 'warning', text: `${guessed.length} ${guessed.length === 1 ? 'node has a node type' : 'nodes have node types'} that the lens does not know (${types}), shown as application components.` });
+-    }
+-    const used = [...new Set(nodes.map((node) => node['node-type']))].sort().map((type) => [type, (Object.hasOwn(ELEMENT_OF, type) ? ELEMENT_OF[type] : GUESSED).element]);
+-    notes.push({ type: 'table', columns: ['CALM node type', 'Element'], rows: used });
+-    notes.push({ type: 'alert', tone: 'info', text: 'ArchiMate is a registered trademark of The Open Group in the United States and other countries.' });
+-
+-    return fitLensReply({
+-        hubApi: 0,
+-        kind: 'graph',
+-        title: view === 'layered' ? 'Layered view' : 'Application cooperation view',
+-        layout: { algorithm: 'layered', direction: view === 'layered' ? 'up' : 'right' },
+-        graph: { groups, nodes: graphNodes, edges: [...edges.values()] },
+-        controls: [{ type: 'segmented', param: 'view', label: 'View', items: VIEWS.map((value) => ({ value, label: VIEW_LABEL[value] })) }],
+-        panels: [{ title: 'Notes', blocks: notes }],
+-    });
+-}
++// The Layers lens lives in calm-models, so the VS Code extension draws the same reply. This file keeps the service's imports.
++export * from '@finos/calm-models/lens/layers';
+diff --git a/calm-hub-extensions/ea-layers/tsup.config.ts b/calm-hub-extensions/ea-layers/tsup.config.ts
+index d2d055a55106368098e92774677f2e962605f917..fcb6f1f2900cf78db450b2fbaffbbc97bc8a3c11 100644
+--- a/calm-hub-extensions/ea-layers/tsup.config.ts
++++ b/calm-hub-extensions/ea-layers/tsup.config.ts
+@@ -1,6 +1,6 @@
+ import { defineConfig } from 'tsup';
+ 
+-// One file with no dependencies, so the image needs no node_modules.
++// One file with calm-models in it, so the image needs no node_modules.
+ export default defineConfig({
+     entry: ['src/main.ts'],
+     format: ['esm'],
+@@ -8,4 +8,5 @@ export default defineConfig({
+     target: 'node22',
+     clean: true,
+     bundle: true,
++    noExternal: ['@finos/calm-models'],
+ });
+diff --git a/calm-models/package.json b/calm-models/package.json
+index 8f548da7cf6f364fa1472373e60fcc659db3e783..c63f759891073d1f439ee1acd26d7fba1a14e7df 100644
+--- a/calm-models/package.json
++++ b/calm-models/package.json
+@@ -27,6 +27,26 @@
+       "types": "./dist/c4/index.d.ts",
+       "import": "./dist/c4/index.js",
+       "default": "./dist/c4/index.js"
++    },
++    "./lens/c4": {
++      "types": "./dist/lens/c4.d.ts",
++      "import": "./dist/lens/c4.js",
++      "default": "./dist/lens/c4.js"
++    },
++    "./lens/layers": {
++      "types": "./dist/lens/layers.d.ts",
++      "import": "./dist/lens/layers.js",
++      "default": "./dist/lens/layers.js"
++    },
++    "./lens/c4-fit": {
++      "types": "./dist/lens/c4-fit.d.ts",
++      "import": "./dist/lens/c4-fit.js",
++      "default": "./dist/lens/c4-fit.js"
++    },
++    "./lens/layers-fit": {
++      "types": "./dist/lens/layers-fit.d.ts",
++      "import": "./dist/lens/layers-fit.js",
++      "default": "./dist/lens/layers-fit.js"
+     }
+   },
+   "files": [
+diff --git a/calm-models/src/lens/c4-fit.ts b/calm-models/src/lens/c4-fit.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..90c170ed3cc8fa1f73fb891f3d194a005a8d4319
+--- /dev/null
++++ b/calm-models/src/lens/c4-fit.ts
+@@ -0,0 +1,100 @@
++// The limits of lens.schema.json for hubApi 0. Hub refuses the whole reply when one field is over its limit.
++const MAX = { id: 128, calm: 256, calmIds: 32, label: 200, text: 500, technology: 200, title: 200, param: 128, itemLabel: 100, items: 200 } as const;
++
++/** Cuts text to `max` UTF-16 units, as Hub counts them, and marks the cut with an ellipsis. */
++export function clip(value: string, max: number): string {
++    if (value.length <= max) return value;
++    const end = /[\uD800-\uDBFF]/.test(value[max - 2]) ? max - 2 : max - 1;
++    return `${value.slice(0, end)}…`;
++}
++
++function hash(value: string): string {
++    // FNV-1a, two 32-bit lanes. A clash is resolved by the allocator, so this only spreads the ids.
++    let a = 0x811c9dc5, b = 0x01000193;
++    for (let i = 0; i < value.length; i++) {
++        const c = value.charCodeAt(i);
++        a = Math.imul(a ^ c, 0x01000193) >>> 0;
++        b = Math.imul(b ^ c, 0x811c9dc5) >>> 0;
++    }
++    return `${a.toString(16).padStart(8, '0')}${b.toString(16).padStart(8, '0')}`;
++}
++
++/**
++ * Gives each id of a reply a lens id of at most 128 units. Ids that fit keep their value, and a long id gets a short
++ * one that no other id of the reply uses, so every reference to it stays joined to it alone.
++ */
++function idAllocator(ids: Iterable<string>): (id: string) => string {
++    const all = [...new Set(ids)];
++    const used = new Set(all.filter((id) => id.length <= MAX.id));
++    const short = new Map<string, string>();
++    for (const id of all.filter((id) => id.length > MAX.id)) {
++        let candidate = `${clip(id, 100)}#${hash(id)}`;
++        for (let n = 2; used.has(candidate); n++) candidate = `${clip(id, 100)}#${hash(id)}-${n}`;
++        used.add(candidate);
++        short.set(id, candidate);
++    }
++    return (id) => short.get(id) ?? id;
++}
++
++const fitCalm = (calm?: string[]) => calm?.filter((id) => id.length <= MAX.calm).slice(0, MAX.calmIds);
++const fitsParams = (params: Record<string, string>) => Object.values(params).every((value) => value.length <= MAX.param);
++
++interface Fittable {
++    title: string;
++    graph: {
++        groups: { id: string; label: string; parent?: string; calm?: string[] }[];
++        nodes: { id: string; label: string; metadata?: string; description?: string; tooltip?: string; group?: string; calm?: string[]; link?: { params: Record<string, string> } }[];
++        edges: { id: string; source: string; target: string; label?: string; technology?: string; tooltip?: string; calm?: string[] }[];
++    };
++    controls: { value?: string; items: { value: string; label: string }[] }[];
++}
++
++/** Keeps a reply inside the limits of the lens schema, whatever the length of the CALM text and ids. */
++export function fitLensReply<R extends Fittable>(reply: R): R {
++    const { groups: rawGroups, nodes: rawNodes, edges: rawEdges } = reply.graph;
++    const fitId = idAllocator([
++        ...rawGroups.flatMap((group) => [group.id, ...(group.parent === undefined ? [] : [group.parent])]),
++        ...rawNodes.flatMap((node) => [node.id, ...(node.group === undefined ? [] : [node.group])]),
++        ...rawEdges.flatMap((edge) => [edge.id, edge.source, edge.target]),
++    ]);
++    const groups = rawGroups.map(({ calm, ...group }) => ({
++        ...group,
++        id: fitId(group.id),
++        label: clip(group.label || group.id, MAX.label),
++        ...(group.parent !== undefined && { parent: fitId(group.parent) }),
++        ...(fitCalm(calm)?.length && { calm: fitCalm(calm) }),
++    }));
++    const nodes = rawNodes.map(({ calm, link, ...node }) => ({
++        ...node,
++        id: fitId(node.id),
++        label: clip(node.label || node.id, MAX.label),
++        ...(node.metadata !== undefined && { metadata: clip(node.metadata, MAX.text) }),
++        ...(node.description !== undefined && { description: clip(node.description, MAX.text) }),
++        ...(node.tooltip !== undefined && { tooltip: clip(node.tooltip, MAX.text) }),
++        ...(node.group !== undefined && { group: fitId(node.group) }),
++        ...(fitCalm(calm)?.length && { calm: fitCalm(calm) }),
++        // A scope that is too long for a view parameter cannot be opened.
++        ...(link && fitsParams(link.params) && { link }),
++    }));
++    const edges = rawEdges.map(({ calm, ...edge }) => ({
++        ...edge,
++        id: fitId(edge.id),
++        source: fitId(edge.source),
++        target: fitId(edge.target),
++        ...(edge.label !== undefined && { label: clip(edge.label, MAX.text) }),
++        ...(edge.technology !== undefined && { technology: clip(edge.technology, MAX.technology) }),
++        ...(edge.tooltip !== undefined && { tooltip: clip(edge.tooltip, MAX.text) }),
++        ...(fitCalm(calm)?.length && { calm: fitCalm(calm) }),
++    }));
++    const controls = reply.controls.flatMap((control) => {
++        if (control.value !== undefined && control.value.length > MAX.param) return [];
++        const fitting = control.items.filter((item) => item.value !== '' && item.value.length <= MAX.param);
++        // A list over the limit keeps its first items and the item that is open.
++        const open = fitting.find((item) => item.value === control.value);
++        const kept = fitting.length <= MAX.items ? fitting
++            : [...fitting.filter((item) => item !== open).slice(0, open ? MAX.items - 1 : MAX.items), ...(open ? [open] : [])];
++        const items = kept.map((item) => ({ ...item, label: clip(item.label || item.value, MAX.itemLabel) }));
++        return items.length > 0 ? [{ ...control, items }] : [];
++    });
++    return { ...reply, title: clip(reply.title, MAX.title), graph: { groups, nodes, edges }, controls } as R;
++}
+diff --git a/calm-models/src/lens/c4.ts b/calm-models/src/lens/c4.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..1176f6759ba1889a3ce2d0bba95fd9c6944a6501
+--- /dev/null
++++ b/calm-models/src/lens/c4.ts
+@@ -0,0 +1,276 @@
++import {
++    C4_IMPLICIT_SYSTEM_ID,
++    C4_LEVELS,
++    c4ChainOf,
++    c4Scopes,
++    c4View,
++    type C4Element,
++    type C4Level,
++    type C4Model,
++    type C4View,
++} from '../c4/index.js';
++import { fitLensReply } from './c4-fit.js';
++
++// The lens reply of hubApi 0 (calm-hub lens.schema.json), with only the fields that this lens sends.
++export interface GraphNode {
++    id: string;
++    label: string;
++    metadata?: string;
++    description?: string;
++    tags: string[];
++    badges?: { text: string; tone: 'neutral' | 'warning' }[];
++    group?: string;
++    calm?: string[];
++    link?: { params: Record<string, string> };
++    tooltip?: string;
++}
++
++export interface GraphGroup {
++    id: string;
++    label: string;
++    parent?: string;
++    tags: string[];
++    calm?: string[];
++}
++
++export interface GraphEdge {
++    id: string;
++    source: string;
++    target: string;
++    label?: string;
++    technology?: string;
++    tags: string[];
++    tooltip?: string;
++    calm?: string[];
++}
++
++type Block =
++    | { type: 'alert'; tone: 'info' | 'warning' | 'negative'; text: string }
++    | { type: 'table'; columns: string[]; rows: string[][] };
++
++export interface LensReply {
++    hubApi: 0;
++    kind: 'graph';
++    title: string;
++    layout: { algorithm: 'layered'; direction: 'down' };
++    graph: { groups: GraphGroup[]; nodes: GraphNode[]; edges: GraphEdge[] };
++    controls: (
++        | { type: 'segmented'; param: 'level'; label: string; items: { value: string; label: string }[] }
++        | { type: 'select'; param: 'scope'; label: string; value: string; items: { value: string; label: string }[] }
++    )[];
++    panels: { title: string; blocks: Block[] }[];
++}
++
++/** Where the C4 mapping came from, for the notes. */
++export interface MappingSource {
++    id: string;
++    namespace?: string;
++    conventionId?: number;
++    version?: string;
++    inherited?: boolean;
++}
++
++export const LEVEL_LABEL: Record<C4Level, string> = {
++    context: 'Context',
++    container: 'Container',
++    component: 'Component',
++    deployment: 'Deployment',
++};
++
++const KIND_TAG: Record<string, string> = {
++    person: 'Person',
++    'software-system': 'Software System',
++    container: 'Container',
++    component: 'Component',
++};
++
++const NODE_TYPE_TAG: Record<string, string> = { database: 'Database', webclient: 'Web Browser' };
++
++const EXTERNAL_LABEL: Record<string, string> = {
++    'outside-enterprise': 'Outside the enterprise',
++    'mapped-external': 'External type',
++    'other-team': 'Another team',
++};
++
++export function parseLensLevel(value: string | null): C4Level {
++    return C4_LEVELS.find((level) => level === value) ?? 'context';
++}
++
++function metadata(element: C4Element): string {
++    const kind = element.source === 'implicit' ? 'Software System, implicit' : (KIND_TAG[element.kind] ?? element.kind);
++    return `[${kind}${element.nodeType ? `: ${element.nodeType}` : ''}]`;
++}
++
++/** The level and scope that a click on the element opens, or undefined when it has nothing inside. */
++function drillDown(element: C4Element, openable: Set<string>, view: C4View): Record<string, string> | undefined {
++    if (!openable.has(element.id) || (element.id === view.scope?.id && view.level !== 'context')) return undefined;
++    return { level: element.kind === 'container' ? 'component' : 'container', scope: element.id };
++}
++
++function node(element: C4Element, view: C4View, openable: Set<string>, calmIds: ReadonlySet<string>, group?: string): GraphNode {
++    const tags = ['Element', KIND_TAG[element.kind] ?? element.kind];
++    const nodeTypeTag = NODE_TYPE_TAG[element.nodeType];
++    if (nodeTypeTag) tags.push(nodeTypeTag);
++    if (element.external.length > 0) tags.push('External');
++    const guessed = element.source === 'structure';
++    if (guessed) tags.push('Guessed');
++    const badges: GraphNode['badges'] = [
++        ...element.external.map((reason) => ({ text: EXTERNAL_LABEL[reason] ?? reason, tone: 'neutral' as const })),
++        ...(guessed ? [{ text: 'Guessed', tone: 'warning' as const }] : []),
++    ];
++    const link = drillDown(element, openable, view);
++    return {
++        id: element.id,
++        label: element.name,
++        metadata: metadata(element),
++        ...(element.description && { description: element.description }),
++        tags,
++        ...(badges.length > 0 && { badges }),
++        ...(group && { group }),
++        ...(calmIds.has(element.id) && { calm: [element.id] }),
++        ...(link && { link: { params: link } }),
++        ...(element.notes.length > 0 && { tooltip: element.notes.join('\n') }),
++    };
++}
++
++/** The groups of a view: the scope's boundary, the enterprise boundary, or the deployment nodes. */
++function grouping(view: C4View, model: C4Model, calmIds: ReadonlySet<string>): { groups: GraphGroup[]; groupOf: Map<string, string> } {
++    const groupOf = new Map<string, string>();
++    if (view.deployments) {
++        const hosts = new Set(view.deployments.map(({ node }) => node.id));
++        const parentOf = new Map<string, string>();
++        for (const { node, hosted } of view.deployments) {
++            for (const child of hosted) if (hosts.has(child.id)) parentOf.set(child.id, node.id);
++        }
++        // A deployed-in cycle has no top, so each node in it is drawn at the top level.
++        const inCycle = (id: string) => {
++            for (let up = parentOf.get(id), steps = 0; up !== undefined && steps <= parentOf.size; up = parentOf.get(up), steps++) {
++                if (up === id) return true;
++            }
++            return false;
++        };
++        const groups = view.deployments.map(({ node, hosted }) => {
++            for (const element of hosted) if (!hosts.has(element.id) || inCycle(element.id)) groupOf.set(element.id, `deployment:${node.id}`);
++            const parent = parentOf.get(node.id);
++            return {
++                id: `deployment:${node.id}`,
++                label: `${node.name} [Deployment Node${node.nodeType ? `: ${node.nodeType}` : ''}]`,
++                ...(parent !== undefined && !inCycle(node.id) && { parent: `deployment:${parent}` }),
++                tags: ['Deployment Node'],
++                ...(calmIds.has(node.id) && { calm: [node.id] }),
++            };
++        });
++        return { groups, groupOf };
++    }
++    if (view.level !== 'context' && view.scope) {
++        const scope = view.scope;
++        const id = `boundary:${scope.id}`;
++        for (const element of view.inside) groupOf.set(element.id, id);
++        const kind = KIND_TAG[scope.kind] ?? scope.kind;
++        return {
++            groups: [{
++                id, label: `${scope.name} [${kind}]`, tags: [`${kind} Boundary`],
++                ...(calmIds.has(scope.id) && { calm: [scope.id] }),
++            }],
++            groupOf,
++        };
++    }
++    const boundary = [...model.elements.values()].find((element) => element.kind === 'enterprise-boundary');
++    const inEnterprise = (element: C4Element) => !element.external.includes('outside-enterprise') && !element.external.includes('mapped-external');
++    const members = boundary ? view.outside.filter(inEnterprise) : [];
++    if (!boundary || members.length === 0) return { groups: [], groupOf };
++    for (const element of members) groupOf.set(element.id, `enterprise:${boundary.id}`);
++    return { groups: [{ id: `enterprise:${boundary.id}`, label: boundary.name, tags: ['Enterprise Boundary'], ...(calmIds.has(boundary.id) && { calm: [boundary.id] }) }], groupOf };
++}
++
++function notes(model: C4Model, source: MappingSource, empty: string | undefined): LensReply['panels'] {
++    const name = (id: string) => model.elements.get(id)?.name ?? id;
++    const guessed = [...model.elements.values()].filter((element) => element.source === 'structure');
++    const elementNotes = [...model.elements.values()].flatMap((element) => element.notes.map((text) => [element.name, text]));
++    const from = source.conventionId === undefined
++        ? 'the default mapping of the C4 standard'
++        : `convention ${source.conventionId} version ${source.version} of namespace ${source.namespace}${source.inherited ? ', inherited' : ''}`;
++    const blocks: Block[] = [{ type: 'alert', tone: 'info', text: `C4 mapping ${source.id}, from ${from}.` }];
++    if (empty) blocks.push({ type: 'alert', tone: 'info', text: empty });
++    if (guessed.length > 0) {
++        blocks.push({
++            type: 'alert', tone: 'warning',
++            text: `${guessed.length} element${guessed.length === 1 ? '' : 's'} with a node type that the mapping does not name. The lens guessed the kind from the structure.`,
++        });
++    }
++    if (model.conflicts.length > 0) {
++        blocks.push({ type: 'table', columns: ['Element', 'Conflict'], rows: model.conflicts.map((conflict) => [name(conflict.element), conflict.message]) });
++    }
++    if (elementNotes.length > 0) blocks.push({ type: 'table', columns: ['Element', 'Note'], rows: elementNotes });
++    return [{ title: 'C4 notes', blocks }];
++}
++
++/**
++ * Builds the lens reply for one level and scope of the model. An unknown scope falls back to the first one.
++ * `calmIds` are the nodes and relationships of the open architecture. A lens element names only these in `calm`, so
++ * a click selects them on the CALM diagram and Hub draws their decorators on it.
++ */
++export function c4LensReply(
++    model: C4Model,
++    level: C4Level,
++    requestedScope: string | null,
++    source: MappingSource,
++    calmIds: ReadonlySet<string> = new Set([
++        ...[...model.elements.keys()].filter((id) => id !== C4_IMPLICIT_SYSTEM_ID),
++        ...model.relationships.flatMap((relationship) => relationship.ids),
++    ]),
++): LensReply {
++    const scopes = c4Scopes(model, level);
++    const scope = scopes.find((element) => element.id === requestedScope) ?? scopes[0];
++    const view = c4View(model, level, scope?.id);
++    const openable = new Set([...c4Scopes(model, 'container'), ...c4Scopes(model, 'component')].map((element) => element.id));
++    const { groups, groupOf } = grouping(view, model, calmIds);
++    const elements = view.deployments
++        ? [...new Map([...view.deployments.flatMap(({ hosted }) => hosted), ...view.outside].map((e) => [e.id, e])).values()]
++        : [...view.inside, ...view.outside];
++    const groupIds = new Set(groups.map((group) => group.id));
++    const used = new Set(groupOf.values());
++    const hasContent = (group: GraphGroup): boolean => used.has(group.id) || groups.some((child) => child.parent === group.id && hasContent(child));
++    // A deployment node that holds others is a group, unless it is in a deployed-in cycle.
++    const drawn = elements.filter((element) => groupOf.has(element.id) || !groupIds.has(`deployment:${element.id}`));
++    const nodes = drawn.map((element) => node(element, view, openable, calmIds, groupOf.get(element.id)));
++    const ids = new Set(nodes.map((entry) => entry.id));
++    const edges = view.relationships
++        .filter((relationship) => ids.has(relationship.source) && ids.has(relationship.target))
++        .map((relationship) => {
++            // An edge stands for each CALM relationship that it merges or lifts.
++            const calm = relationship.ids.filter((id) => calmIds.has(id));
++            return {
++                id: `${relationship.source}->${relationship.target}`,
++                source: relationship.source,
++                target: relationship.target,
++                ...(relationship.label && { label: relationship.label }),
++                ...(relationship.technology && { technology: relationship.technology }),
++                tags: ['Relationship'],
++                ...(relationship.count > 1 && { tooltip: `${relationship.count} CALM relationships` }),
++                ...(calm.length > 0 && { calm }),
++            };
++        });
++    const chain = scope && level !== 'context' && level !== 'deployment' ? c4ChainOf(model, scope.id).map((id) => model.elements.get(id)!.name) : [];
++    const empty = nodes.length > 0 ? undefined : level === 'deployment'
++        ? 'Nothing in this architecture is deployed in a deployment node.'
++        : `No ${level} diagram: nothing in this architecture is at this level.`;
++    const controls: LensReply['controls'] = [
++        { type: 'segmented', param: 'level', label: 'Level', items: C4_LEVELS.map((value) => ({ value, label: LEVEL_LABEL[value] })) },
++    ];
++    if (level !== 'deployment' && scopes.length > 1) {
++        controls.push({
++            type: 'select', param: 'scope', label: level === 'component' ? 'Container' : 'System', value: scope!.id,
++            items: scopes.map((element) => ({ value: element.id, label: element.name })),
++        });
++    }
++    return fitLensReply({
++        hubApi: 0,
++        kind: 'graph',
++        title: [`${LEVEL_LABEL[level]} diagram`, ...(chain.length ? [chain.join(' › ')] : scope && level === 'context' ? [scope.name] : [])].join(': '),
++        layout: { algorithm: 'layered', direction: 'down' },
++        graph: { groups: groups.filter(hasContent), nodes, edges },
++        controls,
++        panels: notes(model, source, empty),
++    });
++}
+diff --git a/calm-models/src/lens/layers-fit.ts b/calm-models/src/lens/layers-fit.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..fad7b71bcc76a62d7244cb882f0721e2d19cda8b
+--- /dev/null
++++ b/calm-models/src/lens/layers-fit.ts
+@@ -0,0 +1,100 @@
++// The limits of lens.schema.json for hubApi 0. Hub refuses the whole reply when one field is over its limit.
++const MAX = { id: 128, calm: 256, label: 200, text: 500, technology: 200, title: 200, param: 128, itemLabel: 100, items: 200 } as const;
++
++/** Cuts text to `max` UTF-16 units, as Hub counts them, and marks the cut with an ellipsis. */
++export function clip(value: string, max: number): string {
++    if (value.length <= max) return value;
++    const end = /[\uD800-\uDBFF]/.test(value[max - 2]) ? max - 2 : max - 1;
++    return `${value.slice(0, end)}…`;
++}
++
++function hash(value: string): string {
++    // FNV-1a, two 32-bit lanes. A clash is resolved by the allocator, so this only spreads the ids.
++    let a = 0x811c9dc5, b = 0x01000193;
++    for (let i = 0; i < value.length; i++) {
++        const c = value.charCodeAt(i);
++        a = Math.imul(a ^ c, 0x01000193) >>> 0;
++        b = Math.imul(b ^ c, 0x811c9dc5) >>> 0;
++    }
++    return `${a.toString(16).padStart(8, '0')}${b.toString(16).padStart(8, '0')}`;
++}
++
++/**
++ * Gives each id of a reply a lens id of at most 128 units. Ids that fit keep their value, and a long id gets a short
++ * one that no other id of the reply uses, so every reference to it stays joined to it alone.
++ */
++function idAllocator(ids: Iterable<string>): (id: string) => string {
++    const all = [...new Set(ids)];
++    const used = new Set(all.filter((id) => id.length <= MAX.id));
++    const short = new Map<string, string>();
++    for (const id of all.filter((id) => id.length > MAX.id)) {
++        let candidate = `${clip(id, 100)}#${hash(id)}`;
++        for (let n = 2; used.has(candidate); n++) candidate = `${clip(id, 100)}#${hash(id)}-${n}`;
++        used.add(candidate);
++        short.set(id, candidate);
++    }
++    return (id) => short.get(id) ?? id;
++}
++
++const fitCalm = (calm?: string[]) => calm?.filter((id) => id.length <= MAX.calm);
++const fitsParams = (params: Record<string, string>) => Object.values(params).every((value) => value.length <= MAX.param);
++
++interface Fittable {
++    title: string;
++    graph: {
++        groups: { id: string; label: string; parent?: string; calm?: string[] }[];
++        nodes: { id: string; label: string; metadata?: string; description?: string; tooltip?: string; group?: string; calm?: string[]; link?: { params: Record<string, string> } }[];
++        edges: { id: string; source: string; target: string; label?: string; technology?: string; tooltip?: string; calm?: string[] }[];
++    };
++    controls: { value?: string; items: { value: string; label: string }[] }[];
++}
++
++/** Keeps a reply inside the limits of the lens schema, whatever the length of the CALM text and ids. */
++export function fitLensReply<R extends Fittable>(reply: R): R {
++    const { groups: rawGroups, nodes: rawNodes, edges: rawEdges } = reply.graph;
++    const fitId = idAllocator([
++        ...rawGroups.flatMap((group) => [group.id, ...(group.parent === undefined ? [] : [group.parent])]),
++        ...rawNodes.flatMap((node) => [node.id, ...(node.group === undefined ? [] : [node.group])]),
++        ...rawEdges.flatMap((edge) => [edge.id, edge.source, edge.target]),
++    ]);
++    const groups = rawGroups.map(({ calm, ...group }) => ({
++        ...group,
++        id: fitId(group.id),
++        label: clip(group.label || group.id, MAX.label),
++        ...(group.parent !== undefined && { parent: fitId(group.parent) }),
++        ...(fitCalm(calm)?.length && { calm: fitCalm(calm) }),
++    }));
++    const nodes = rawNodes.map(({ calm, link, ...node }) => ({
++        ...node,
++        id: fitId(node.id),
++        label: clip(node.label || node.id, MAX.label),
++        ...(node.metadata !== undefined && { metadata: clip(node.metadata, MAX.text) }),
++        ...(node.description !== undefined && { description: clip(node.description, MAX.text) }),
++        ...(node.tooltip !== undefined && { tooltip: clip(node.tooltip, MAX.text) }),
++        ...(node.group !== undefined && { group: fitId(node.group) }),
++        ...(fitCalm(calm)?.length && { calm: fitCalm(calm) }),
++        // A scope that is too long for a view parameter cannot be opened.
++        ...(link && fitsParams(link.params) && { link }),
++    }));
++    const edges = rawEdges.map(({ calm, ...edge }) => ({
++        ...edge,
++        id: fitId(edge.id),
++        source: fitId(edge.source),
++        target: fitId(edge.target),
++        ...(edge.label !== undefined && { label: clip(edge.label, MAX.text) }),
++        ...(edge.technology !== undefined && { technology: clip(edge.technology, MAX.technology) }),
++        ...(edge.tooltip !== undefined && { tooltip: clip(edge.tooltip, MAX.text) }),
++        ...(fitCalm(calm)?.length && { calm: fitCalm(calm) }),
++    }));
++    const controls = reply.controls.flatMap((control) => {
++        if (control.value !== undefined && control.value.length > MAX.param) return [];
++        const fitting = control.items.filter((item) => item.value !== '' && item.value.length <= MAX.param);
++        // A list over the limit keeps its first items and the item that is open.
++        const open = fitting.find((item) => item.value === control.value);
++        const kept = fitting.length <= MAX.items ? fitting
++            : [...fitting.filter((item) => item !== open).slice(0, open ? MAX.items - 1 : MAX.items), ...(open ? [open] : [])];
++        const items = kept.map((item) => ({ ...item, label: clip(item.label || item.value, MAX.itemLabel) }));
++        return items.length > 0 ? [{ ...control, items }] : [];
++    });
++    return { ...reply, title: clip(reply.title, MAX.title), graph: { groups, nodes, edges }, controls } as R;
++}
+diff --git a/calm-models/src/lens/layers.ts b/calm-models/src/lens/layers.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b0c8dc140bb7df799440133c013e34fb7fdaedcf
+--- /dev/null
++++ b/calm-models/src/lens/layers.ts
+@@ -0,0 +1,223 @@
++import { fitLensReply } from './layers-fit.js';
++
++// The CALM fields that this lens reads. It needs no CALM library: an architecture is plain JSON.
++export interface CalmNode {
++    'unique-id': string;
++    'node-type': string;
++    name?: string;
++    description?: string;
++}
++
++export interface CalmRelationship {
++    'unique-id': string;
++    description?: string;
++    protocol?: unknown;
++    'relationship-type': {
++        connects?: { source: { node: string }; destination: { node: string } };
++        interacts?: { actor: string; nodes: string[] };
++        'composed-of'?: { container: string; nodes: string[] };
++        'deployed-in'?: { container: string; nodes: string[] };
++    };
++}
++
++export interface CalmArchitecture {
++    nodes?: CalmNode[];
++    relationships?: CalmRelationship[];
++}
++
++// The lens reply of hubApi 0 (calm-hub lens.schema.json), with only the fields that this lens sends.
++export interface GraphNode {
++    id: string;
++    label: string;
++    tags: string[];
++    badges?: { text: string; tone: 'warning' }[];
++    group?: string;
++    calm: string[];
++    tooltip?: string;
++}
++
++export interface GraphGroup {
++    id: string;
++    label: string;
++    parent?: string;
++    tags: string[];
++    calm?: string[];
++}
++
++export interface GraphEdge {
++    id: string;
++    source: string;
++    target: string;
++    label?: string;
++    technology?: string;
++    tags: string[];
++    calm: string[];
++}
++
++type Block =
++    | { type: 'alert'; tone: 'info' | 'warning'; text: string }
++    | { type: 'table'; columns: string[]; rows: string[][] };
++
++export interface LensReply {
++    hubApi: 0;
++    kind: 'graph';
++    title: string;
++    layout: { algorithm: 'layered'; direction: 'up' | 'right' };
++    graph: { groups: GraphGroup[]; nodes: GraphNode[]; edges: GraphEdge[] };
++    controls: { type: 'segmented'; param: 'view'; label: string; items: { value: View; label: string }[] }[];
++    panels: { title: string; blocks: Block[] }[];
++}
++
++export const VIEWS = ['layered', 'application'] as const;
++export type View = (typeof VIEWS)[number];
++
++const VIEW_LABEL: Record<View, string> = { layered: 'Layered', application: 'Application cooperation' };
++
++export function parseView(value: string | null): View {
++    return VIEWS.find((view) => view === value) ?? 'layered';
++}
++
++type Layer = 'Business' | 'Application' | 'Technology';
++
++interface ElementKind {
++    element: string;
++    layer?: Layer;
++}
++
++/** The element of the ArchiMate® notation that each CALM node type stands for. A tag of the notation has the same name. */
++export const ELEMENT_OF: Readonly<Record<string, ElementKind>> = {
++    actor: { element: 'Business Actor', layer: 'Business' },
++    system: { element: 'Application Component', layer: 'Application' },
++    service: { element: 'Application Component', layer: 'Application' },
++    webclient: { element: 'Application Interface', layer: 'Application' },
++    'data-asset': { element: 'Data Object', layer: 'Application' },
++    database: { element: 'System Software', layer: 'Technology' },
++    ldap: { element: 'Technology Service', layer: 'Technology' },
++    network: { element: 'Communication Network', layer: 'Technology' },
++    ecosystem: { element: 'Grouping' },
++};
++
++// A node type that the table does not name is most often a service of the team's own vocabulary.
++const GUESSED: ElementKind = { element: 'Application Component', layer: 'Application' };
++const LAYERS: Layer[] = ['Business', 'Application', 'Technology'];
++
++// True when `inner` is `outer`, or is inside it: nesting `outer` in `inner` would then make a cycle.
++function contains(containerOf: ReadonlyMap<string, string>, outer: string, inner: string): boolean {
++    for (let id: string | undefined = inner; id !== undefined; id = containerOf.get(id)) if (id === outer) return true;
++    return false;
++}
++
++const kindOf = (node: CalmNode) => (Object.prototype.hasOwnProperty.call(ELEMENT_OF, node['node-type']) ? ELEMENT_OF[node['node-type']] : undefined);
++
++/**
++ * The layers lens of an architecture.
++ * - `layered`: every element in its business, application or technology layer, with composition as an edge.
++ * - `application`: the application layer only, with composition drawn as nesting.
++ */
++export function layersLensReply(architecture: CalmArchitecture, view: View): LensReply {
++    const nodes = architecture.nodes ?? [];
++    const relationships = architecture.relationships ?? [];
++    const kinds = new Map(nodes.map((node) => [node['unique-id'], kindOf(node) ?? GUESSED]));
++    const guessed = nodes.filter((node) => !kindOf(node));
++
++    // In the application view, a container of application elements is a group around them, not a node.
++    const containerOf = new Map<string, string>();
++    if (view === 'application') {
++        for (const relationship of relationships) {
++            const composed = relationship['relationship-type']['composed-of'];
++            if (!composed || kinds.get(composed.container)?.layer === 'Technology') continue;
++            for (const part of composed.nodes) {
++                if (kinds.get(part)?.layer !== 'Application' || containerOf.has(part) || contains(containerOf, part, composed.container)) continue;
++                containerOf.set(part, composed.container);
++            }
++        }
++    }
++    const containers = new Set(containerOf.values());
++    const groupId = (id: string) => `group:${id}`;
++
++    const shown = nodes.filter((node) => view === 'layered' || (kinds.get(node['unique-id'])?.layer === 'Application' && !containers.has(node['unique-id'])));
++    const layerOf = (id: string) => (view === 'layered' ? kinds.get(id)?.layer : undefined);
++    const usedLayers = LAYERS.filter((layer) => shown.some((node) => layerOf(node['unique-id']) === layer));
++    const byId = new Map(nodes.map((node) => [node['unique-id'], node]));
++
++    const groups: GraphGroup[] = [
++        ...usedLayers.map((layer) => ({ id: `layer:${layer}`, label: `${layer} layer`, tags: [`${layer} Layer`] })),
++        ...[...containers].map((id) => ({
++            id: groupId(id),
++            label: byId.get(id)?.name ?? id,
++            ...(containerOf.has(id) && { parent: groupId(containerOf.get(id)!) }),
++            tags: [kinds.get(id)!.element],
++            calm: [id],
++        })),
++    ];
++
++    const graphNodes: GraphNode[] = shown.map((node) => {
++        const id = node['unique-id'];
++        const { element, layer } = kinds.get(id)!;
++        const isGuessed = guessed.includes(node);
++        const group = view === 'layered' ? (layer && `layer:${layer}`) : containerOf.has(id) ? groupId(containerOf.get(id)!) : undefined;
++        const tooltip = [`${element} (CALM ${node['node-type']})`, node.description].filter(Boolean).join('. ');
++        return {
++            id,
++            label: node.name ?? id,
++            tags: [...(layer ? [layer] : []), element, ...(isGuessed ? ['Guessed'] : [])],
++            ...(isGuessed && { badges: [{ text: 'Type guessed', tone: 'warning' as const }] }),
++            ...(group && { group }),
++            calm: [id],
++            tooltip,
++        };
++    });
++
++    const drawn = new Set(graphNodes.map((node) => node.id));
++    const endpoint = (id: string) => (containers.has(id) ? groupId(id) : drawn.has(id) ? id : undefined);
++    const edges = new Map<string, GraphEdge>();
++    const add = (id: string, from: string, to: string, tag: string, relationship: CalmRelationship) => {
++        const [source, target] = [endpoint(from), endpoint(to)];
++        if (!source || !target || source === target || edges.has(id)) return;
++        edges.set(id, {
++            id, source, target, tags: [tag], calm: [relationship['unique-id']],
++            ...(relationship.description && { label: relationship.description }),
++            ...(typeof relationship.protocol === 'string' && relationship.protocol && { technology: relationship.protocol }),
++        });
++    };
++
++    for (const relationship of relationships) {
++        const type = relationship['relationship-type'];
++        const id = relationship['unique-id'];
++        if (type.connects) {
++            const { source: { node: from }, destination: { node: to } } = type.connects;
++            const isData = (node: string) => kinds.get(node)?.element === 'Data Object';
++            // Access goes from the element to the data that it uses. Serving points from the provider to the element
++            // that uses it, so a CALM connection turns round.
++            if (isData(to) || isData(from)) add(id, isData(to) ? from : to, isData(to) ? to : from, 'Access', relationship);
++            else add(id, to, from, 'Serving', relationship);
++        }
++        for (const node of type.interacts?.nodes ?? []) add(`${id}:${node}`, node, type.interacts!.actor, 'Serving', relationship);
++        if (view === 'layered') {
++            for (const part of type['composed-of']?.nodes ?? []) add(`${id}:${part}`, type['composed-of']!.container, part, 'Composition', relationship);
++        }
++        for (const node of type['deployed-in']?.nodes ?? []) add(`${id}:${node}`, type['deployed-in']!.container, node, 'Assignment', relationship);
++    }
++
++    const notes: Block[] = [
++        { type: 'alert', tone: 'info', text: 'A serving relationship points from the provider to the element that uses it, as the ArchiMate® notation draws it. So it runs against the CALM connection.' },
++    ];
++    if (graphNodes.length === 0) notes.push({ type: 'alert', tone: 'info', text: 'This architecture has no application elements to show.' });
++    if (guessed.length > 0) {
++        const types = [...new Set(guessed.map((node) => node['node-type']))].sort().join(', ');
++        notes.push({ type: 'alert', tone: 'warning', text: `${guessed.length} ${guessed.length === 1 ? 'node has a node type' : 'nodes have node types'} that the lens does not know (${types}), shown as application components.` });
++    }
++    const used = [...new Set(nodes.map((node) => node['node-type']))].sort().map((type) => [type, (Object.prototype.hasOwnProperty.call(ELEMENT_OF, type) ? ELEMENT_OF[type] : GUESSED).element]);
++    notes.push({ type: 'table', columns: ['CALM node type', 'Element'], rows: used });
++    notes.push({ type: 'alert', tone: 'info', text: 'ArchiMate is a registered trademark of The Open Group in the United States and other countries.' });
++
++    return fitLensReply({
++        hubApi: 0,
++        kind: 'graph',
++        title: view === 'layered' ? 'Layered view' : 'Application cooperation view',
++        layout: { algorithm: 'layered', direction: view === 'layered' ? 'up' : 'right' },
++        graph: { groups, nodes: graphNodes, edges: [...edges.values()] },
++        controls: [{ type: 'segmented', param: 'view', label: 'View', items: VIEWS.map((value) => ({ value, label: VIEW_LABEL[value] })) }],
++        panels: [{ title: 'Notes', blocks: notes }],
++    });
++}
+diff --git a/calm-plugins/vscode/AGENTS.md b/calm-plugins/vscode/AGENTS.md
+index 0cc31880b8586f807576cf1c85039be24ac4461d..a24cd57c4cc938b7b59b6d843c7048227ef426d1 100644
+--- a/calm-plugins/vscode/AGENTS.md
++++ b/calm-plugins/vscode/AGENTS.md
+@@ -36,15 +36,24 @@ src/
+ 
+ `package.json` is the source of truth for the public surface:
+ 
+-- Command: `calm.openCanvas` (**CALM: View in CALM Canvas**).
++- Commands: `calm.openCanvas` (**CALM: View in CALM Canvas**) and `calm.openLens`
++  (**CALM: View CALM Lens (C4 and Layers)**).
+ - CALM documents: files that `calm.files.globs` matches, and other JSON files that
+   `src/extension/services/calm-document.ts` identifies from their content.
+ - Settings: `calm.files.globs`, `calm.externalAssetsPath`, `calm.packs.enabled`,
+   `calm.packs.excludeNodes`, `calm.canvas.enabledFeatures`,
+-  `calm.schemas.additionalFolders`.
++  `calm.schemas.additionalFolders`, `calm.c4.mappingFile`.
+ 
+ The editor title, context menus, keybinding, and CodeLens open the same canvas.
+ 
++## CALM Lens
++
++`LensPanel` (`src/extension/webview/lens-panel.ts`) is a read-only webview that draws the C4 and
++Layers lenses of CALM Hub. `services/lens/local-lens.ts` builds the reply from the editor text, with
++the lens code of `@finos/calm-models/lens/*`, which the Hub services also use. `lens-render.ts` lays
++out the reply with dagre and escapes every label. The panel never writes the document, and it sends
++nothing off the machine. Keep the lens code in calm-models, so Hub and the extension stay in step.
++
+ ## Data flow
+ 
+ - `CanvasPanel` loads the current document and workspace assets, then sends them
+diff --git a/calm-plugins/vscode/README.md b/calm-plugins/vscode/README.md
+index 85b657163ffe4b77868b74af8330ed3a11bffc9e..cda822cf17ed06170f414a019a2fd2b609a826ab 100644
+--- a/calm-plugins/vscode/README.md
++++ b/calm-plugins/vscode/README.md
+@@ -102,6 +102,19 @@ The extension prompts for a ZIP file, verifies its manifest file list, sizes, an
+ 
+ Both features run inside the extension. You do not need to install the CALM CLI.
+ 
++## CALM Lens (C4 and Layers)
++
++Run **CALM: View CALM Lens (C4 and Layers)** from the editor title, the context menu, or the Command Palette.
++The lens opens beside the editor and draws the same read-only C4 and EA Layers views that CALM Hub offers.
++
++- Use the **Lens** buttons to switch between **C4** and **Layers**.
++- For C4, choose the level (Context, Container, Component, Deployment) and, when there are several, the system or container.
++- For Layers, choose the **Layered** or **Application cooperation** view.
++
++The lens reads the open document, including unsaved edits. It never changes the document, never saves it, and sends nothing to a CALM Hub or another service.
++
++To use your own C4 mapping, set `calm.c4.mappingFile` to a JSON file in the workspace, relative to the workspace folder. Leave it empty to use the default C4 mapping.
++
+ ## Adding node icons and mapping them
+ 
+ The node packs are in the `calm-diagram` package. The extension reads them through
+@@ -173,6 +186,7 @@ workspace or user settings:
+ | `calm.packs.enabled` | Palette pack IDs to show; an empty list shows all packs. | `[]` |
+ | `calm.packs.excludeNodes` | Node IDs to hide, in `packId:nodeType` format. | `[]` |
+ | `calm.canvas.enabledFeatures` | Optional feature IDs to enable. IDs are discovered from bundled feature folders and are not listed in the manifest. | All bundled features |
++| `calm.c4.mappingFile` | Path, relative to the workspace folder, of a C4 mapping JSON file for the CALM Lens. | `""` (default C4 mapping) |
+ 
+ For example:
+ 
+diff --git a/calm-plugins/vscode/package.json b/calm-plugins/vscode/package.json
+index b7b010ae994ddb6dad884b768b9319f7c8fe21f1..1c8a28b5bcdadf1e5fd5cce508f3b5c5d046c048 100644
+--- a/calm-plugins/vscode/package.json
++++ b/calm-plugins/vscode/package.json
+@@ -35,6 +35,11 @@
+           "dark": "media/calm-canvas.svg"
+         }
+       },
++      {
++        "command": "calm.openLens",
++        "title": "View CALM Lens (C4 and Layers)",
++        "category": "CALM"
++      },
+       {
+         "command": "calm.connectToHub",
+         "title": "CALM: Connect to Hub"
+@@ -86,6 +91,11 @@
+           "command": "calm.openCanvas",
+           "when": "resourcePath in calm.documentPaths",
+           "group": "navigation"
++        },
++        {
++          "command": "calm.openLens",
++          "when": "resourcePath in calm.documentPaths",
++          "group": "navigation"
+         }
+       ],
+       "explorer/context": [
+@@ -94,6 +104,11 @@
+           "when": "resourcePath in calm.documentPaths",
+           "group": "navigation"
+         },
++        {
++          "command": "calm.openLens",
++          "when": "resourcePath in calm.documentPaths",
++          "group": "navigation"
++        },
+         {
+           "command": "calm.importSvg",
+           "when": "resourceExtname == .svg",
+@@ -173,8 +188,15 @@
+         },
+         "calm.hub.selectedNamespaces": {
+           "type": "array",
+-          "items": { "type": "string" },
++          "items": {
++            "type": "string"
++          },
+           "description": "Selected Hub namespaces to show in the palette. Empty or not set shows all namespaces."
++        },
++        "calm.c4.mappingFile": {
++          "type": "string",
++          "default": "",
++          "markdownDescription": "Path, relative to the workspace folder, of a C4 mapping JSON file. The C4 lens of an open architecture uses it. Leave empty for the default C4 mapping."
+         }
+       }
+     }
+diff --git a/calm-plugins/vscode/src/extension/extension.ts b/calm-plugins/vscode/src/extension/extension.ts
+index a284864ed27d9f5cfaf266513dec58964906b1c3..071092741fe25f8300f6a5ac4d50a02ef7419327 100644
+--- a/calm-plugins/vscode/src/extension/extension.ts
++++ b/calm-plugins/vscode/src/extension/extension.ts
+@@ -11,6 +11,7 @@ import { ImportService, ImportCancelledError } from './services/import-service';
+ import { isCalmDocument, trackCalmDocuments } from './services/calm-document';
+ import { CalmHoverProvider } from './services/hover-provider';
+ import { ValidationDiagnostics } from './services/validation-diagnostics';
++import { LensPanel } from './webview/lens-panel';
+ 
+ let canvasPanel: CanvasPanel | undefined;
+ let outputChannel: vscode.OutputChannel;
+@@ -18,6 +19,7 @@ let hubStatusBar: HubStatusBar | undefined;
+ let hubClient: HubClient | undefined;
+ let hubAuthService: HubAuthService | undefined;
+ let diagnostics: ValidationDiagnostics | undefined;
++let lensPanel: LensPanel | undefined;
+ 
+ export function activate(context: vscode.ExtensionContext): void {
+     outputChannel = vscode.window.createOutputChannel('CALM Canvas');
+@@ -67,6 +69,27 @@ export function activate(context: vscode.ExtensionContext): void {
+ 
+     context.subscriptions.push(openCanvas);
+ 
++    const openLens = vscode.commands.registerCommand(
++        'calm.openLens',
++        async (uri?: vscode.Uri) => {
++            const document = uri
++                ? await vscode.workspace.openTextDocument(uri)
++                : vscode.window.activeTextEditor?.document;
++
++            if (!document || !isCalmDocument(document)) {
++                vscode.window.showWarningMessage(
++                    'Not a CALM architecture. Open one, or add its path to the calm.files.globs setting.'
++                );
++                return;
++            }
++
++            lensPanel?.dispose();
++            lensPanel = new LensPanel(document, outputChannel);
++        }
++    );
++
++    context.subscriptions.push(openLens, { dispose: () => lensPanel?.dispose() });
++
+     const svgImportService = new SvgImportService(outputChannel);
+     const importSvg = vscode.commands.registerCommand(
+         'calm.importSvg',
+diff --git a/calm-plugins/vscode/src/extension/services/lens/lens-render.test.ts b/calm-plugins/vscode/src/extension/services/lens/lens-render.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..42f2cd08478ab6ed23d272e920549d3f0a498676
+--- /dev/null
++++ b/calm-plugins/vscode/src/extension/services/lens/lens-render.test.ts
+@@ -0,0 +1,22 @@
++import { describe, expect, it } from 'vitest';
++import { DEFAULT_LOCAL_LENS, emptyLensReply, localLensReply } from './local-lens';
++import { renderLensHtml } from './lens-render';
++
++describe('renderLensHtml', () => {
++    it('escapes names from the document and keeps the page under its own nonce', async () => {
++        const reply = await localLensReply({
++            nodes: [{ 'unique-id': 'x', 'node-type': 'system', name: '<img src=x onerror=alert(1)>' }],
++        }, DEFAULT_LOCAL_LENS);
++        const html = renderLensHtml(reply, { lens: 'c4', level: 'context', view: 'layered', notices: [] }, 'abc123', 'vscode-webview:');
++        expect(html).not.toContain('<img src=x');
++        expect(html).toContain('&lt;img src=x');
++        expect(html).toContain(`script-src 'nonce-abc123'`);
++        expect(html).toContain('data-param="lens"');
++    });
++
++    it('renders an empty reply with its notice', () => {
++        const html = renderLensHtml(emptyLensReply('C4 diagram'), { lens: 'c4', level: 'context', view: 'layered', notices: ['bad mapping'] }, 'n', 'vscode-webview:');
++        expect(html).toContain('bad mapping');
++        expect(html).toContain('C4 diagram');
++    });
++});
+diff --git a/calm-plugins/vscode/src/extension/services/lens/lens-render.ts b/calm-plugins/vscode/src/extension/services/lens/lens-render.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b4b94ebaf7a6788925574854dca9e068a6cf9723
+--- /dev/null
++++ b/calm-plugins/vscode/src/extension/services/lens/lens-render.ts
+@@ -0,0 +1,126 @@
++import dagre from '@dagrejs/dagre';
++import type { LocalLensReply } from './local-lens';
++
++const NODE_WIDTH = 190;
++const NODE_HEIGHT = 84;
++const GROUP_PAD = 24;
++
++export function escapeHtml(value: string): string {
++    return value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
++}
++
++type Reply = LocalLensReply;
++
++/** Lays out the reply with dagre and returns it as SVG. Every label is escaped. */
++export function renderLensSvg(reply: Reply): string {
++    const direction = reply.layout.direction;
++    const graph = new dagre.graphlib.Graph({ compound: true });
++    graph.setGraph({ rankdir: direction === 'right' ? 'LR' : direction === 'up' ? 'BT' : 'TB', nodesep: 40, ranksep: 60, marginx: 20, marginy: 20 });
++    graph.setDefaultEdgeLabel(() => ({}));
++    for (const group of reply.graph.groups) {
++        graph.setNode(group.id, { label: group.label, clusterLabelPos: 'top', paddingTop: GROUP_PAD, paddingBottom: GROUP_PAD, paddingLeft: GROUP_PAD, paddingRight: GROUP_PAD });
++        if (group.parent) graph.setParent(group.id, group.parent);
++    }
++    for (const node of reply.graph.nodes) {
++        graph.setNode(node.id, { width: NODE_WIDTH, height: NODE_HEIGHT });
++        if (node.group) graph.setParent(node.id, node.group);
++    }
++    for (const edge of reply.graph.edges) {
++        if (graph.hasNode(edge.source) && graph.hasNode(edge.target)) graph.setEdge(edge.source, edge.target, { label: edge.label ?? '' }, edge.id);
++    }
++    dagre.layout(graph);
++
++    const { width = 0, height = 0 } = graph.graph() as { width?: number; height?: number };
++    const parts: string[] = [];
++    for (const group of reply.graph.groups) {
++        const box = graph.node(group.id);
++        if (!box) continue;
++        parts.push(`<g class="group"><rect x="${box.x - box.width / 2}" y="${box.y - box.height / 2}" width="${box.width}" height="${box.height}" rx="8"/>` +
++            `<text x="${box.x - box.width / 2 + 12}" y="${box.y - box.height / 2 + 18}">${escapeHtml(group.label)}</text></g>`);
++    }
++    for (const edge of reply.graph.edges) {
++        const link = graph.edge({ v: edge.source, w: edge.target, name: edge.id });
++        if (!link?.points) continue;
++        const points = link.points.map((p: { x: number; y: number }) => `${p.x},${p.y}`).join(' ');
++        const label = [edge.label, edge.technology && `[${edge.technology}]`].filter(Boolean).join(' ');
++        const mid = link.points[Math.floor(link.points.length / 2)];
++        parts.push(`<g class="edge"><polyline points="${points}" marker-end="url(#arrow)"/>` +
++            (label && mid ? `<text x="${mid.x + 6}" y="${mid.y}">${escapeHtml(label)}</text>` : '') + '</g>');
++    }
++    for (const node of reply.graph.nodes) {
++        const box = graph.node(node.id);
++        if (!box) continue;
++        const x = box.x - box.width / 2;
++        const y = box.y - box.height / 2;
++        const meta = 'metadata' in node && node.metadata ? `<text class="meta" x="${box.x}" y="${y + 36}">${escapeHtml(node.metadata)}</text>` : '';
++        parts.push(`<g class="node"><title>${escapeHtml(node.tooltip ?? node.label)}</title>` +
++            `<rect x="${x}" y="${y}" width="${box.width}" height="${box.height}" rx="6"/>` +
++            `<text class="name" x="${box.x}" y="${y + 22}">${escapeHtml(node.label)}</text>${meta}</g>`);
++    }
++    return `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.ceil(width)}" height="${Math.ceil(height)}" viewBox="0 0 ${Math.ceil(width)} ${Math.ceil(height)}">` +
++        `<defs><marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker></defs>` +
++        parts.join('') + '</svg>';
++}
++
++export interface LensHtmlState {
++    lens: 'c4' | 'layers';
++    level: string;
++    view: string;
++    notices: string[];
++}
++
++/** The page of the lens panel: the lens switch, the controls of the reply, the diagram and its panels. */
++export function renderLensHtml(reply: Reply, state: LensHtmlState, nonce: string, cspSource: string): string {
++    const lensButton = (lens: 'c4' | 'layers', label: string) =>
++        `<button type="button" data-param="lens" data-value="${lens}" aria-pressed="${state.lens === lens}">${label}</button>`;
++    const controls = reply.controls.map((control) => {
++        const label = escapeHtml(control.label);
++        if (control.type === 'segmented') {
++            const buttons = control.items.map((item) => {
++                const pressed = item.value === state[control.param as 'level' | 'view'];
++                return `<button type="button" data-param="${escapeHtml(control.param)}" data-value="${escapeHtml(item.value)}" aria-pressed="${pressed}">${escapeHtml(item.label)}</button>`;
++            });
++            return `<div class="control"><span>${label}</span>${buttons.join('')}</div>`;
++        }
++        const options = control.items.map((item) =>
++            `<option value="${escapeHtml(item.value)}"${item.value === control.value ? ' selected' : ''}>${escapeHtml(item.label)}</option>`);
++        return `<label class="control"><span>${label}</span><select data-param="${escapeHtml(control.param)}">${options.join('')}</select></label>`;
++    });
++    const panels = reply.panels.flatMap((panel) => [`<h2>${escapeHtml(panel.title)}</h2>`, ...panel.blocks.map((block) => block.type === 'alert'
++        ? `<p class="alert ${block.tone}">${escapeHtml(block.text)}</p>`
++        : `<table><tr>${block.columns.map((c) => `<th>${escapeHtml(c)}</th>`).join('')}</tr>${block.rows.map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join('')}</tr>`).join('')}</table>`)]);
++    const notices = state.notices.map((text) => `<p class="alert warning">${escapeHtml(text)}</p>`);
++    return `<!DOCTYPE html><html><head><meta charset="UTF-8">
++<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
++<style>
++body { font-family: var(--vscode-font-family); color: var(--vscode-foreground); background: var(--vscode-editor-background); padding: 12px; }
++button { margin-right: 4px; color: var(--vscode-button-foreground); background: var(--vscode-button-secondaryBackground); border: 1px solid transparent; padding: 3px 10px; cursor: pointer; }
++button[aria-pressed="true"] { background: var(--vscode-button-background); }
++.control { margin: 8px 0; display: flex; gap: 6px; align-items: center; }
++.alert.warning { color: var(--vscode-editorWarning-foreground); }
++.alert.negative { color: var(--vscode-editorError-foreground); }
++svg { max-width: 100%; height: auto; }
++.group rect { fill: none; stroke: var(--vscode-editorWidget-border, #888); stroke-dasharray: 6 4; }
++.group text { fill: var(--vscode-descriptionForeground); font-size: 12px; }
++.node rect { fill: var(--vscode-editorWidget-background, #1e1e1e); stroke: var(--vscode-focusBorder, #007acc); }
++.node text { fill: var(--vscode-foreground); text-anchor: middle; font-size: 13px; }
++.node .meta { fill: var(--vscode-descriptionForeground); font-size: 11px; }
++.edge polyline { fill: none; stroke: var(--vscode-foreground); }
++.edge text { fill: var(--vscode-descriptionForeground); font-size: 11px; }
++marker path { fill: var(--vscode-foreground); }
++table { border-collapse: collapse; } td, th { border: 1px solid var(--vscode-editorWidget-border, #888); padding: 2px 6px; text-align: left; }
++</style></head><body>
++<h1>${escapeHtml(reply.title)}</h1>
++<div class="control"><span>Lens</span>${lensButton('c4', 'C4')}${lensButton('layers', 'Layers')}</div>
++${controls.join('\n')}
++${notices.join('\n')}
++${renderLensSvg(reply)}
++${panels.join('\n')}
++<script nonce="${nonce}">
++const vscode = acquireVsCodeApi();
++for (const el of document.querySelectorAll('[data-param]')) {
++    const send = () => vscode.postMessage({ type: 'set', param: el.dataset.param, value: el.tagName === 'SELECT' ? el.value : el.dataset.value });
++    el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'click', send);
++}
++</script></body></html>`;
++}
+diff --git a/calm-plugins/vscode/src/extension/services/lens/local-lens.test.ts b/calm-plugins/vscode/src/extension/services/lens/local-lens.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..214ba534e117cbce0645d0313f572ec0acdf903f
+--- /dev/null
++++ b/calm-plugins/vscode/src/extension/services/lens/local-lens.test.ts
+@@ -0,0 +1,47 @@
++import { describe, expect, it } from 'vitest';
++import { DEFAULT_LOCAL_LENS, localLensReply } from './local-lens';
++
++const architecture = () => ({
++    nodes: [
++        { 'unique-id': 'customer', 'node-type': 'actor', name: 'Customer' },
++        { 'unique-id': 'shop', 'node-type': 'system', name: 'Shop' },
++        { 'unique-id': 'api', 'node-type': 'service', name: 'API' },
++    ],
++    relationships: [
++        { 'unique-id': 'shop-api', 'relationship-type': { 'composed-of': { container: 'shop', nodes: ['api'] } } },
++        { 'unique-id': 'customer-uses-shop', 'relationship-type': { interacts: { actor: 'customer', nodes: ['shop'] } } },
++    ],
++});
++
++describe('localLensReply', () => {
++    it('draws the C4 context view of an unsaved architecture without changing it', async () => {
++        const document = architecture();
++        const before = JSON.stringify(document);
++        const reply = await localLensReply(document, DEFAULT_LOCAL_LENS);
++        expect(reply.kind).toBe('graph');
++        expect(reply.graph.nodes.map((node) => node.id)).toEqual(expect.arrayContaining(['customer', 'shop']));
++        expect(JSON.stringify(document)).toBe(before);
++    });
++
++    it('draws the Layers view with the same reply shape', async () => {
++        const reply = await localLensReply(architecture(), { ...DEFAULT_LOCAL_LENS, lens: 'layers' });
++        expect(reply.controls[0]).toMatchObject({ param: 'view' });
++        expect(reply.graph.nodes.length).toBeGreaterThan(0);
++    });
++
++    it('applies a workspace C4 mapping', async () => {
++        const mapping = { 'unique-id': 'workspace-mapping', 'node-types': { actor: 'software-system' } };
++        const reply = await localLensReply(architecture(), DEFAULT_LOCAL_LENS, mapping);
++        expect(JSON.stringify(reply.panels[0].blocks[0])).toContain('workspace-mapping');
++        expect(JSON.stringify(reply.graph.nodes.find((node) => node.id === 'customer'))).toContain('Software System');
++    });
++
++    it('rejects a workspace C4 mapping that is not valid', async () => {
++        await expect(localLensReply(architecture(), DEFAULT_LOCAL_LENS, { 'node-types': {} })).rejects.toThrow();
++    });
++
++    it('rejects a document that is not an architecture', async () => {
++        await expect(localLensReply([], DEFAULT_LOCAL_LENS)).rejects.toThrow('not a CALM architecture');
++        await expect(localLensReply(null, DEFAULT_LOCAL_LENS)).rejects.toThrow('not a CALM architecture');
++    });
++});
+diff --git a/calm-plugins/vscode/src/extension/services/lens/local-lens.ts b/calm-plugins/vscode/src/extension/services/lens/local-lens.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d205e886a9f07e56c0b918d87279f764f63d8f60
+--- /dev/null
++++ b/calm-plugins/vscode/src/extension/services/lens/local-lens.ts
+@@ -0,0 +1,48 @@
++import {
++    defaultC4Mapping,
++    projectC4,
++    resolveC4Mapping,
++    withDetailedArchitectures,
++    type C4ArchitectureInput,
++    type ResolvedC4Mapping,
++} from '@finos/calm-models/c4';
++import { c4LensReply, parseLensLevel, type LensReply as C4LensReply } from '@finos/calm-models/lens/c4';
++import { layersLensReply, parseView, type CalmArchitecture, type LensReply as LayersLensReply } from '@finos/calm-models/lens/layers';
++
++export { parseLensLevel };
++export { parseView as parseLensView };
++
++export type LocalLens = 'c4' | 'layers';
++export type LocalLensReply = C4LensReply | LayersLensReply;
++
++/** The reply of a lens that could not be drawn: a title and no graph. */
++export function emptyLensReply(title: string): LocalLensReply {
++    return { hubApi: 0, kind: 'graph', title, layout: { algorithm: 'layered', direction: 'down' }, graph: { groups: [], nodes: [], edges: [] }, controls: [], panels: [] };
++}
++
++export interface LocalLensRequest {
++    lens: LocalLens;
++    level: string | null;
++    scope: string | null;
++    view: string | null;
++}
++
++export const DEFAULT_LOCAL_LENS: LocalLensRequest = { lens: 'c4', level: null, scope: null, view: null };
++
++/**
++ * The lens reply of an unsaved architecture, drawn by the same code as CALM Hub. Nothing leaves the extension host:
++ * the mapping is the workspace file, or the default C4 mapping. The document is only read.
++ */
++export async function localLensReply(architecture: unknown, request: LocalLensRequest, mapping?: unknown): Promise<LocalLensReply> {
++    if (!architecture || typeof architecture !== 'object' || Array.isArray(architecture)) {
++        throw new Error('The document is not a CALM architecture');
++    }
++    if (request.lens === 'layers') {
++        return layersLensReply(architecture as CalmArchitecture, parseView(request.view));
++    }
++    const resolved: ResolvedC4Mapping = mapping === undefined
++        ? defaultC4Mapping()
++        : await resolveC4Mapping(mapping);
++    const model = projectC4(withDetailedArchitectures(architecture as C4ArchitectureInput, {}), resolved);
++    return c4LensReply(model, parseLensLevel(request.level), request.scope, { id: resolved['unique-id'] });
++}
+diff --git a/calm-plugins/vscode/src/extension/webview/lens-panel.ts b/calm-plugins/vscode/src/extension/webview/lens-panel.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..970ac53f2fb1564489eacd7219286352e1b326eb
+--- /dev/null
++++ b/calm-plugins/vscode/src/extension/webview/lens-panel.ts
+@@ -0,0 +1,81 @@
++import * as vscode from 'vscode';
++import * as path from 'path';
++import { promises as fs } from 'fs';
++import { randomBytes } from 'crypto';
++import { parse } from 'jsonc-parser';
++import { DEFAULT_LOCAL_LENS, emptyLensReply, localLensReply, parseLensLevel, parseLensView, type LocalLensRequest } from '../services/lens/local-lens';
++import { renderLensHtml } from '../services/lens/lens-render';
++
++const SETTING = 'c4.mappingFile';
++
++/** A read-only lens view of one CALM document. It reads the editor buffer, so unsaved edits show, and never writes. */
++export class LensPanel {
++    private readonly panel: vscode.WebviewPanel;
++    private readonly subscriptions: vscode.Disposable[] = [];
++    private request: LocalLensRequest = { ...DEFAULT_LOCAL_LENS };
++
++    constructor(private readonly document: vscode.TextDocument, private readonly outputChannel: vscode.OutputChannel) {
++        this.panel = vscode.window.createWebviewPanel('calm.lens', `CALM Lens: ${path.basename(document.fileName)}`, vscode.ViewColumn.Beside, {
++            enableScripts: true,
++            localResourceRoots: [],
++        });
++        this.subscriptions.push(
++            this.panel.webview.onDidReceiveMessage((message: unknown) => this.onMessage(message)),
++            vscode.workspace.onDidChangeTextDocument((event) => {
++                if (event.document === this.document) void this.render();
++            }),
++            this.panel.onDidDispose(() => this.dispose()),
++        );
++        void this.render();
++    }
++
++    dispose(): void {
++        this.subscriptions.splice(0).forEach((subscription) => subscription.dispose());
++        this.panel.dispose();
++    }
++
++    private onMessage(message: unknown): void {
++        const { param, value } = (message ?? {}) as { param?: unknown; value?: unknown };
++        if (typeof value !== 'string' || value.length > 200) return;
++        if (param === 'lens' && (value === 'c4' || value === 'layers')) {
++            this.request = { lens: value, level: null, scope: null, view: null };
++        } else if (param === 'level') {
++            this.request = { ...this.request, level: value };
++        } else if (param === 'scope') {
++            this.request = { ...this.request, scope: value };
++        } else if (param === 'view') {
++            this.request = { ...this.request, view: value };
++        } else {
++            return;
++        }
++        void this.render();
++    }
++
++    private async workspaceMapping(): Promise<unknown> {
++        const file = vscode.workspace.getConfiguration('calm').get<string>(SETTING, '');
++        if (!file) return undefined;
++        const folder = vscode.workspace.getWorkspaceFolder(this.document.uri)?.uri.fsPath ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
++        return JSON.parse(await fs.readFile(path.resolve(folder, file), 'utf8'));
++    }
++
++    private async render(): Promise<void> {
++        const notices: string[] = [];
++        let reply;
++        try {
++            const mapping = this.request.lens === 'c4' ? await this.workspaceMapping() : undefined;
++            reply = await localLensReply(parse(this.document.getText()), this.request, mapping);
++        } catch (error) {
++            const text = error instanceof Error ? error.message : String(error);
++            this.outputChannel.appendLine(`[WARN] CALM Lens: ${text}`);
++            notices.push(text);
++            reply = emptyLensReply(this.request.lens === 'c4' ? 'C4 diagram' : 'Layers diagram');
++        }
++        const nonce = randomBytes(16).toString('base64');
++        this.panel.webview.html = renderLensHtml(reply, {
++            lens: this.request.lens,
++            level: parseLensLevel(this.request.level),
++            view: parseLensView(this.request.view),
++            notices,
++        }, nonce, this.panel.webview.cspSource);
++    }
++}
+diff --git a/package-lock.json b/package-lock.json
+index 0e3f87e4e298e928d038d97e4c2f0ad25e65ef1d..bc5a054a538b9a330b40c44e87a624e8b43f4c50 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -185,6 +185,7 @@
+             "version": "1.0.0",
+             "license": "Apache-2.0",
+             "devDependencies": {
++                "@finos/calm-models": "file:../../calm-models",
+                 "@types/node": "^26",
+                 "@typescript-eslint/eslint-plugin": "^8.0.0",
+                 "@typescript-eslint/parser": "^8.0.0",

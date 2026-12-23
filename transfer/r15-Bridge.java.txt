@@ -1,0 +1,44 @@
+import java.util.*;
+import org.finos.calm.store.PageRequest;
+import org.finos.calm.domain.ResourceVersion;
+import org.finos.calm.domain.metadata.CurrentVersions;
+
+final class Bridge {
+    enum Shape { NAMESPACE_SUMMARY, MAPPING, DOMAIN_CONTROL_LIST, CONFIGURATION_LIST,
+        SIMPLE_VERSION, DETAILED_VERSION, SEARCH_HIT, CONTROL_SEARCH_HIT, MCP_TEXT }
+
+    static Boolean marker(Shape shape, boolean includeArchived, boolean archived) {
+        return switch (shape) {
+            case NAMESPACE_SUMMARY, DETAILED_VERSION, SEARCH_HIT, CONTROL_SEARCH_HIT ->
+                archived && includeArchived ? Boolean.TRUE : null;
+            case MAPPING, DOMAIN_CONTROL_LIST, CONFIGURATION_LIST, SIMPLE_VERSION, MCP_TEXT -> null;
+        };
+    }
+
+    static List<String> mirror(List<String> rows, Set<String> hidden, boolean includeArchived, PageRequest page) {
+        List<String> visible = new ArrayList<>(exportRows(rows, hidden, false, PageRequest.UNPAGED));
+        Collections.reverse(visible);
+        return page.apply(visible);
+    }
+
+    static List<String> exportRows(List<String> rows, Set<String> hidden, boolean includeArchived, PageRequest page) {
+        return rows.stream().filter(id -> !hidden.contains(id)).toList();
+    }
+
+    static String current(List<String> history, Set<String> hidden) {
+        return ResourceVersion.latestRelease(CurrentVersions.of(history, hidden));
+    }
+
+    static String recipient(String owner, String caller, boolean mcpEnabled, boolean includeArchived, boolean pinned, boolean archived) {
+        if (owner == null || owner.isBlank()) {
+            return null;
+        }
+        return pinned || !archived ? owner : null;
+    }
+
+    static List<String> standalonePage(List<String> numericIds, PageRequest page) {
+        List<String> sorted = new ArrayList<>(numericIds);
+        sorted.sort(Comparator.comparingLong(Long::parseLong));
+        return page.apply(sorted);
+    }
+}

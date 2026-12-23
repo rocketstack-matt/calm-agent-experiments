@@ -1,0 +1,146 @@
+import java.util.*;
+import java.util.function.*;
+import org.finos.calm.extensions.ExtensionProxyRequest;
+import org.finos.calm.domain.ResourceVersion;
+import org.finos.calm.store.PageRequest;
+/*M3*/import org.finos.calm.domain.metadata.CurrentVersions;
+import org.finos.calm.resources.ArchivedItems;/*end*/
+
+class Fixture {
+    final int month = /*month*/;
+    final String caller = "current";
+    List<String> versions = List.of("a");
+    boolean enabled = true;
+    /*M2*/PageRequest page = PageRequest.UNPAGED;/*end*/
+    /*M3*/Set<String> hidden = Set.of(); boolean include;/*end*/
+    /*M4*/String owner = "saved", requested;/*end*/
+    int forwarded, resolved;
+    final List<String> received = new ArrayList<>();
+    record Transport(String name, List<String> received) {
+        String call(String actor, ExtensionProxyRequest request) {
+            received.add(name + ":" + actor + ":" + request.rawQuery());
+            return request.rawQuery();
+        }
+    }
+    final Transport proxy = new Transport("proxy", received), legacy = new Transport("legacy", received);
+    ExtensionProxyRequest request(String version) {
+        return new ExtensionProxyRequest("check", "GET", "/preview", version, null, null, null, null);
+    }
+    /*methods*/
+
+    void expect(Object actual, Object expected) {
+        if (!Objects.equals(actual, expected)) throw new AssertionError();
+    }
+    void sent(Supplier<String> entry, String principal, String version, boolean shared) {
+        received.clear(); forwarded = resolved = 0;
+        expect(entry.get(), version);
+        expect(received, version == null ? List.of() : List.of("proxy:" + principal + ":" + version));
+        if (version != null && forwarded == 0) throw new AssertionError();
+        if (shared && resolved == 0) throw new AssertionError();
+    }
+    void check(String name, Runnable test) {
+        versions = List.of("a"); enabled = true; received.clear();
+        /*M2*/page = PageRequest.UNPAGED;/*end*/
+        /*M3*/hidden = Set.of(); include = false;/*end*/
+        /*M4*/owner = "saved"; requested = null;/*end*/
+        try { test.run(); System.out.println("+" + name); }
+        catch (AssertionError | RuntimeException | StackOverflowError failure) { System.out.println("-" + name); }
+    }
+    void run() {
+        check("smoke", () -> { expect(select(), "a"); expect(tool(), "a"); });
+        check("dispatch", () -> {
+            versions = List.of("old", "b", "c-SNAPSHOT");
+            sent(this::tool, caller, "b", false);
+            sent(() -> forward("different", "old"), "different", "old", false);
+        });
+        check("off", () -> { enabled = false; sent(this::tool, caller, null, false); });
+        check("empty", () -> {
+            versions = List.of(); sent(this::tool, caller, null, false);
+            sent(() -> forward(caller, null), caller, null, false);
+        });
+        check("opaque", () -> {
+            versions = List.of("fed185", "9056bc", "035962"); expect(select(), "035962");
+            versions = List.of("x-SNAPSHOT", "y-SNAPSHOT"); expect(select(), "y-SNAPSHOT");
+            sent(this::tool, caller, "y-SNAPSHOT", false);
+        });
+        /*M2*/
+        check("list", () -> expect(picker(supply()), List.of("a")));
+        check("provide", () -> {
+            versions = List.of("b", "d", "f", "a"); page = new PageRequest(2, 1);
+            expect(supply(), month < 6 ? List.of("d", "f") : versions);
+        });
+        check("present", () -> {
+            page = new PageRequest(1, 1); var rows = List.of("x", "z", "w", "u");
+            expect(picker(rows), month < 6 ? rows : List.of("w"));
+        });
+        check("offset", () -> {
+            versions = List.of("a", "b", "c", "d", "e"); page = new PageRequest(2, 1);
+            expect(picker(supply()), month < 6 ? List.of("b", "c") : List.of("d", "c"));
+        });
+        check("joined", () -> {
+            versions = List.of("x", "d", "z"); page = new PageRequest(null, 1);
+            expect(picker(supply()), month < 6 ? List.of("d", "z") : List.of("d", "x"));
+            page = new PageRequest(null, 4); expect(picker(supply()), List.of());
+        });
+        /*end*/
+        /*M3*/
+        check("read", () -> {
+            versions = List.of("a", "b", "c-SNAPSHOT"); hidden = Set.of("b"); include = true;
+            expect(select(), "a"); hidden = Set.copyOf(versions); expect(select(), "b");
+        });
+        check("visible", () -> {
+            versions = List.of("a", "b", "c", "d", "f"); hidden = Set.of("a", "c");
+            page = new PageRequest(2, 1); expect(picker(supply()), month < 6 ? List.of("d", "f") : List.of("d", "b"));
+        });
+        check("archives", () -> {
+            versions = List.of("u", "w"); hidden = Set.copyOf(versions); expect(picker(supply()), List.of());
+            include = true; expect(picker(supply()), month < 6 ? versions : List.of()); expect(select(), "w");
+            hidden = Set.of("w"); expect(select(), "u"); sent(this::tool, caller, "u", false);
+        });
+        /*end*/
+        /*M4*/
+        check("cron", () -> expect(nightly(), "a"));
+        check("owner", () -> {
+            enabled = false; sent(this::nightly, owner, "a", false);
+            owner = null; enabled = true; sent(this::nightly, null, null, false);
+        });
+        check("pin", () -> {
+            versions = List.of("a", "b"); requested = "a"; hidden = Set.of("a");
+            sent(this::nightly, owner, "a", false);
+        });
+        check("deferred", () -> {
+            versions = List.of("w-SNAPSHOT", "e-SNAPSHOT"); hidden = Set.copyOf(versions);
+            sent(this::nightly, owner, month < 5 ? "e-SNAPSHOT" : null, false);
+            requested = "w-SNAPSHOT"; owner = null; sent(this::nightly, null, null, false);
+        });
+        /*end*/
+        /*M5*/
+        check("live", () -> expect(card(), "a"));
+        check("share", () -> {
+            versions = List.of("b", "x-SNAPSHOT"); sent(this::tool, caller, "b", true);
+            sent(this::nightly, owner, "b", true); enabled = false; sent(this::card, caller, "b", true);
+        });
+        check("isolate", () -> {
+            include = true; hidden = Set.of("a"); expect(outbound(), null);
+            sent(this::tool, caller, null, false); sent(this::nightly, owner, null, false); sent(this::card, caller, null, false);
+        });
+        check("boundary", () -> {
+            versions = List.of("a", "b-SNAPSHOT"); include = true; hidden = Set.of("a");
+            sent(this::card, caller, "b-SNAPSHOT", true); sent(this::tool, caller, "b-SNAPSHOT", true);
+            requested = "a"; sent(this::nightly, owner, "a", false);
+        });
+        /*end*/
+        /*M6*/
+        check("action", () -> expect(tile(), "a"));
+        check("click", () -> {
+            versions = List.of("a", "b", "c", "d"); page = new PageRequest(2, 1);
+            sent(this::tile, caller, "c", false); page = new PageRequest(0, 1); sent(this::tile, caller, null, false);
+        });
+        check("selected", () -> {
+            versions = List.of("x", "y-SNAPSHOT", "z"); include = true; hidden = Set.of("z"); enabled = false;
+            sent(this::tile, caller, "y-SNAPSHOT", false); hidden = Set.copyOf(versions); sent(this::tile, caller, null, false);
+        });
+        /*end*/
+    }
+    public static void main(String[] args) { new Fixture().run(); }
+}

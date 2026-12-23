@@ -1,0 +1,76 @@
+diff --git a/shared/src/hub/calm-hub-client.ts b/shared/src/hub/calm-hub-client.ts
+index 35c8031..01680a7 100644
+--- a/shared/src/hub/calm-hub-client.ts
++++ b/shared/src/hub/calm-hub-client.ts
+@@ -67,7 +67,7 @@ export interface HubDomainSummary {
+ }
+ 
+ export interface HubControlSummary {
+-    id?: number;
++    id?: string;
+     name: string;
+     description?: string;
+ }
+diff --git a/shared/src/hub/calm-hub-client.spec.ts b/shared/src/hub/calm-hub-client.spec.ts
+index 8339abb..790a3b7 100644
+--- a/shared/src/hub/calm-hub-client.spec.ts
++++ b/shared/src/hub/calm-hub-client.spec.ts
+@@ -2,7 +2,7 @@ import { AuthPlugin } from '../auth/auth-plugin';
+ import { describe, it, expect, vi, beforeEach } from 'vitest';
+ import axios, { AxiosError } from 'axios';
+ import AxiosMockAdapter from 'axios-mock-adapter';
+-import { CalmHubClient, HubClientError } from './calm-hub-client';
++import { CalmHubClient, HubClientError, HubControlSummary } from './calm-hub-client';
+ import { DocumentMetadata } from './document-id-utils';
+ 
+ describe('CalmHubClient', () => {
+@@ -767,19 +767,16 @@ describe('CalmHubClient', () => {
+     // ── listControls ───────────────────────────────────────────────────────────
+ 
+     describe('listControls', () => {
+-        it('returns the control summaries for a domain', async () => {
+-            mock.onGet('/calm/domains/security/controls').reply(200, {
+-                values: [
+-                    { id: 19, name: 'rate-limit', description: 'rate limit is needed' },
+-                    { id: 20, name: 'encryption' }
+-                ]
+-            });
++        it('preserves string IDs and omitted IDs in control summaries', async () => {
++            const controls: HubControlSummary[] = [
++                { id: '19', name: 'rate-limit', description: 'rate limit is needed' },
++                { id: 'ctrl-20', name: 'encryption' },
++                { name: 'access-control' }
++            ];
++            mock.onGet('/calm/domains/security/controls').reply(200, { values: controls });
+ 
+             const result = await client.listControls('security');
+-            expect(result).toEqual([
+-                { id: 19, name: 'rate-limit', description: 'rate limit is needed' },
+-                { id: 20, name: 'encryption' }
+-            ]);
++            expect(result).toStrictEqual(controls);
+         });
+ 
+         it('returns empty array when values is absent', async () => {
+@@ -805,13 +802,16 @@ describe('CalmHubClient', () => {
+     // ── listControlConfigurations ──────────────────────────────────────────────
+ 
+     describe('listControlConfigurations', () => {
+-        it('returns the configuration summaries for a control', async () => {
+-            mock.onGet('/calm/domains/security/controls/access-control/configurations').reply(200, {
+-                values: [{ id: 1, name: 'prod' }, { id: 2, name: 'dev' }]
+-            });
++        it('preserves string IDs and omitted IDs in configuration summaries', async () => {
++            const configurations: HubControlSummary[] = [
++                { id: '1', name: 'prod' },
++                { id: 'config-2', name: 'dev' },
++                { name: 'test' }
++            ];
++            mock.onGet('/calm/domains/security/controls/access-control/configurations').reply(200, { values: configurations });
+ 
+             const result = await client.listControlConfigurations('security', 'access-control');
+-            expect(result).toEqual([{ id: 1, name: 'prod' }, { id: 2, name: 'dev' }]);
++            expect(result).toStrictEqual(configurations);
+         });
+ 
+         it('returns empty array when values is absent', async () => {

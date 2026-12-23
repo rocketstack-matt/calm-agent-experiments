@@ -1,0 +1,45 @@
+import java.util.*;
+import org.finos.calm.store.PageRequest;
+import org.finos.calm.domain.ResourceVersion;
+import org.finos.calm.domain.metadata.CurrentVersions;
+import org.finos.calm.resources.ArchivedItems;
+
+final class Bridge {
+    enum Shape { NAMESPACE_SUMMARY, MAPPING, DOMAIN_CONTROL_LIST, CONFIGURATION_LIST,
+        SIMPLE_VERSION, DETAILED_VERSION, SEARCH_HIT, CONTROL_SEARCH_HIT, MCP_TEXT }
+
+    static Boolean marker(Shape shape, boolean includeArchived, boolean archived) {
+        boolean markable = switch (shape) {
+            case NAMESPACE_SUMMARY, DETAILED_VERSION, SEARCH_HIT, CONTROL_SEARCH_HIT -> true;
+            case MAPPING, DOMAIN_CONTROL_LIST, CONFIGURATION_LIST, SIMPLE_VERSION, MCP_TEXT -> false;
+        };
+        return markable && includeArchived && archived ? Boolean.TRUE : null;
+    }
+
+    static List<String> mirror(List<String> rows, Set<String> hidden, boolean includeArchived, PageRequest page) {
+        List<String> eligible = new ArrayList<>(ArchivedItems.visibleVersions(rows, false, () -> hidden));
+        Collections.reverse(eligible);
+        return page.apply(eligible);
+    }
+
+    static List<String> exportRows(List<String> rows, Set<String> hidden, boolean includeArchived, PageRequest page) {
+        return new ArrayList<>(ArchivedItems.visibleVersions(rows, false, () -> hidden));
+    }
+
+    static String current(List<String> history, Set<String> hidden) {
+        return ResourceVersion.latestRelease(CurrentVersions.of(history, hidden));
+    }
+
+    static String recipient(String owner, String caller, boolean mcpEnabled, boolean includeArchived, boolean pinned, boolean archived) {
+        if (owner == null || (!pinned && archived)) {
+            return null;
+        }
+        return owner;
+    }
+
+    static List<String> standalonePage(List<String> numericIds, PageRequest page) {
+        List<String> sorted = new ArrayList<>(numericIds);
+        sorted.sort(Comparator.comparingLong(Long::parseLong));
+        return page.apply(sorted);
+    }
+}

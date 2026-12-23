@@ -1,0 +1,146 @@
+diff --git a/calm-plugins/vscode/src/extension/services/c4-mapping.test.ts b/calm-plugins/vscode/src/extension/services/c4-mapping.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..090c72c3d1a58ff4d1498036ca3168679e90f795
+--- /dev/null
++++ b/calm-plugins/vscode/src/extension/services/c4-mapping.test.ts
+@@ -0,0 +1,80 @@
++import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
++import { tmpdir } from 'node:os';
++import path from 'node:path';
++import { pathToFileURL } from 'node:url';
++import { afterEach, beforeEach, describe, expect, it } from 'vitest';
++import { defaultC4Mapping, resolveC4Mapping } from '@finos/calm-models/c4';
++import { loadLocalC4Mapping } from './c4-mapping';
++
++const hideActors = { 'unique-id': 'hide-actors', 'node-types': { actor: 'person' }, nesting: 'strict' };
++const base = { 'unique-id': 'base', 'node-types': { database: 'container', ldap: 'container' } };
++
++describe('loadLocalC4Mapping', () => {
++    let root: string;
++
++    beforeEach(async () => {
++        root = await mkdtemp(path.join(tmpdir(), 'calm-c4-mapping-'));
++        await mkdir(path.join(root, '.calm-workspace'));
++    });
++
++    afterEach(async () => {
++        await rm(root, { recursive: true, force: true });
++    });
++
++    const writeConfig = (mapping: string) =>
++        writeFile(path.join(root, '.calm-workspace', 'config.json'), JSON.stringify({ c4: { mapping } }));
++
++    it('uses the built-in default when no workspace is open', async () => {
++        const loaded = await loadLocalC4Mapping({});
++        expect(loaded.mapping).toEqual(defaultC4Mapping());
++        expect(loaded.from).toBe('the built-in default mapping');
++    });
++
++    it('uses the built-in default when the workspace sets no mapping', async () => {
++        await writeFile(path.join(root, '.calm-workspace', 'config.json'), JSON.stringify({ push: {} }));
++        expect((await loadLocalC4Mapping({ workspaceRoot: root })).mapping).toEqual(defaultC4Mapping());
++    });
++
++    it('reads the workspace mapping relative to the workspace root', async () => {
++        await writeConfig('c4/mapping.json');
++        await mkdir(path.join(root, 'c4'));
++        await writeFile(path.join(root, 'c4', 'mapping.json'), JSON.stringify(hideActors));
++
++        const loaded = await loadLocalC4Mapping({ workspaceRoot: root });
++        expect(loaded.mapping['node-types'].actor).toEqual({ kind: 'person', external: false, source: 'mapping' });
++        expect(loaded.from).toBe('c4/mapping.json (workspace setting)');
++    });
++
++    it('resolves a local mapping that extends a second file by absolute file URI as the merged mapping', async () => {
++        const baseFile = path.join(root, 'base.json');
++        await writeFile(baseFile, JSON.stringify(base));
++        await writeConfig('mapping.json');
++        await writeFile(path.join(root, 'mapping.json'), JSON.stringify({ ...hideActors, extends: pathToFileURL(baseFile).href }));
++
++        const loaded = await loadLocalC4Mapping({ workspaceRoot: root });
++        const merged = { 'unique-id': 'hide-actors', 'node-types': { ...base['node-types'], actor: 'person' }, nesting: 'strict' };
++        expect(loaded.mapping).toEqual(await resolveC4Mapping(merged));
++    });
++
++    it('refuses an extends URL on the web, which a local lens must not fetch', async () => {
++        await writeConfig('mapping.json');
++        await writeFile(path.join(root, 'mapping.json'), JSON.stringify({ ...hideActors, extends: 'https://example.com/base.json' }));
++
++        await expect(loadLocalC4Mapping({ workspaceRoot: root })).rejects.toThrow(/remote mapping/);
++    });
++
++    it('names the file that fails to load', async () => {
++        await writeConfig('mapping.json');
++        const missing = pathToFileURL(path.join(root, 'missing.json')).href;
++        await writeFile(path.join(root, 'mapping.json'), JSON.stringify({ ...hideActors, extends: missing }));
++
++        await expect(loadLocalC4Mapping({ workspaceRoot: root })).rejects.toThrow(/Cannot load file:/);
++    });
++
++    it('rejects a workspace mapping file that is not valid JSON', async () => {
++        await writeConfig('mapping.json');
++        await writeFile(path.join(root, 'mapping.json'), '{ not json');
++
++        await expect(loadLocalC4Mapping({ workspaceRoot: root })).rejects.toThrow();
++    });
++});
+diff --git a/calm-plugins/vscode/src/extension/services/c4-mapping.ts b/calm-plugins/vscode/src/extension/services/c4-mapping.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..817c81e1cf8d523dc98ee1a32b4a7e0e6debb461
+--- /dev/null
++++ b/calm-plugins/vscode/src/extension/services/c4-mapping.ts
+@@ -0,0 +1,54 @@
++import { readFile } from 'node:fs/promises';
++import path from 'node:path';
++import { fileURLToPath } from 'node:url';
++import { defaultC4Mapping, resolveC4Mapping, type ResolvedC4Mapping } from '@finos/calm-models/c4';
++
++export interface LocalC4MappingSources {
++    /** The workspace root, which holds `.calm-workspace/config.json`. Undefined when no workspace is open. */
++    workspaceRoot?: string;
++}
++
++export interface LoadedLocalC4Mapping {
++    mapping: ResolvedC4Mapping;
++    /** Where the mapping came from, for the notes of a lens. */
++    from: string;
++}
++
++async function readJson(file: string): Promise<unknown> {
++    return JSON.parse(await readFile(file, 'utf8')) as unknown;
++}
++
++/** The workspace `c4.mapping` setting, relative to the workspace root, or undefined when none is set. */
++async function workspaceMappingPath(workspaceRoot: string): Promise<string | undefined> {
++    try {
++        const config = await readJson(path.join(workspaceRoot, '.calm-workspace', 'config.json')) as { c4?: { mapping?: unknown } } | null;
++        const mapping = config?.c4?.mapping;
++        return typeof mapping === 'string' && mapping !== '' ? mapping : undefined;
++    } catch (error) {
++        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
++        throw error;
++    }
++}
++
++/** A mapping that `extends` another local file, by an absolute file URI or a path relative to the workspace root. */
++function localFileOf(reference: string, base: string): string {
++    if (/^https?:\/\//.test(reference)) {
++        throw new Error(`${reference} is a remote mapping. A local lens reads only local mapping files.`);
++    }
++    return reference.startsWith('file:') ? fileURLToPath(reference) : path.resolve(base, reference);
++}
++
++/**
++ * The C4 mapping for a local lens, resolved as docify resolves it: the workspace `c4.mapping` setting, else the
++ * built-in default. Each mapping that a local mapping extends is read from a local file, so the lens never fetches it.
++ */
++export async function loadLocalC4Mapping(sources: LocalC4MappingSources): Promise<LoadedLocalC4Mapping> {
++    const root = sources.workspaceRoot;
++    const setting = root ? await workspaceMappingPath(root) : undefined;
++    if (!root || !setting) return { mapping: defaultC4Mapping(), from: 'the built-in default mapping' };
++
++    const load = (reference: string) => readJson(localFileOf(reference, root));
++    const file = localFileOf(setting, root);
++    const mapping = await resolveC4Mapping(await readJson(file), (url) => load(url));
++    return { mapping, from: `${setting} (workspace setting)` };
++}

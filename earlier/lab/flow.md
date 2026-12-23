@@ -1,0 +1,3 @@
+Include flows in architecture diffs. Implement the Models portion, so the CLI can report added, removed, modified and unchanged flows. Match by `unique-id`, compare complete flow content, and keep existing comparison behaviour for other sections. Return `flowsAdded`, `flowsRemoved`, `flowsModified` (original and updated pairs), `flowsSame` and `invalidItems.flows` from `diffArchitectures` following the existing result conventions.
+
+Work only in `calm-models/src/diff/` and add focused tests in `diff.spec.ts`. Leave the CLI integration to the caller. Run `../node_modules/.bin/vitest run calm-models/src/diff/diff.spec.ts --coverage.enabled=false` from this snapshot. Only dependencies for this focused run are installed.

@@ -1,0 +1,55 @@
+diff --git a/cli/src/command-helpers/c4-mapping.spec.ts b/cli/src/command-helpers/c4-mapping.spec.ts
+index 8c8ea2591968d804c0b85fc68dff7827ab764aab..94a2613024d897cca4255ae5c0e1a56078eb9bae 100644
+--- a/cli/src/command-helpers/c4-mapping.spec.ts
++++ b/cli/src/command-helpers/c4-mapping.spec.ts
+@@ -1,6 +1,7 @@
+ import { mkdtemp, mkdir, rm, writeFile } from 'fs/promises';
+ import os from 'os';
+ import path from 'path';
++import { pathToFileURL } from 'url';
+ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+ import { CalmHubClient, type DocumentLoader } from '@finos/calm-shared';
+ import { loadDocifyC4Mapping } from './c4-mapping';
+@@ -34,6 +35,21 @@ describe('loadDocifyC4Mapping', () => {
+         expect(loaded?.mapping['node-types'].actor.kind).toBe('person');
+     });
+ 
++    it('reads a local mapping that extends a second local file by its absolute file URI', async () => {
++        const org = { 'unique-id': 'org', extends: DEFAULT_URL, 'node-types': { actor: 'hidden', 'aws:lambda': 'container' } };
++        const orgFile = path.join(dir, 'org.json');
++        const teamFile = path.join(dir, 'team.json');
++        await writeFile(orgFile, JSON.stringify(org));
++        await writeFile(teamFile, JSON.stringify({ 'unique-id': 'team', extends: pathToFileURL(orgFile).href }));
++
++        const loaded = await loadDocifyC4Mapping({ flag: teamFile, readArchitecture: async () => ({}) }, loader);
++
++        expect(loaded?.mapping['unique-id']).toBe('team');
++        expect(loaded?.mapping['node-types'].actor).toEqual({ kind: 'hidden', external: false, source: 'mapping' });
++        expect(loaded?.mapping['node-types']['aws:lambda'].kind).toBe('container');
++        expect(loader.loadMissingDocument).not.toHaveBeenCalled();
++    });
++
+     it('loads a --c4-mapping URL, and each URL it extends, with the document loader', async () => {
+         vi.mocked(loader.loadMissingDocument).mockImplementation(async (url) =>
+             url.endsWith('team.json') ? { 'unique-id': 'team', extends: 'https://example.com/org.json' } : { ...acme, 'unique-id': 'org' },
+diff --git a/cli/src/command-helpers/c4-mapping.ts b/cli/src/command-helpers/c4-mapping.ts
+index 303f0ab0f1c3c20056396aafdc921b4fd55587a9..13e3cab3f94116cb08cd0be1bbb25ebac916312c 100644
+--- a/cli/src/command-helpers/c4-mapping.ts
++++ b/cli/src/command-helpers/c4-mapping.ts
+@@ -1,5 +1,6 @@
+ import { readFile } from 'fs/promises';
+ import path from 'path';
++import { fileURLToPath } from 'url';
+ import { CalmHubClient, type CalmHubOptions, type DocumentLoader } from '@finos/calm-shared';
+ import { resolveC4Mapping, type ResolvedC4Mapping } from '@finos/calm-models/c4';
+ 
+@@ -33,7 +34,8 @@ function isUrl(reference: string): boolean {
+ export async function loadDocifyC4Mapping(sources: C4MappingSources, documentLoader: DocumentLoader): Promise<LoadedC4Mapping | undefined> {
+     const load = async (reference: string, base: string) => {
+         if (isUrl(reference)) return documentLoader.loadMissingDocument(reference, 'schema');
+-        return JSON.parse(await readFile(path.resolve(base, reference), 'utf8')) as unknown;
++        const file = reference.startsWith('file:') ? fileURLToPath(reference) : path.resolve(base, reference);
++        return JSON.parse(await readFile(file, 'utf8')) as unknown;
+     };
+     const resolve = (document: unknown, base: string) => resolveC4Mapping(document, (url) => load(url, base));
+ 

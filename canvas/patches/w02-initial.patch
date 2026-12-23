@@ -1,0 +1,67 @@
+diff --git a/calm-plugins/vscode/src/extension/services/local-lens.test.ts b/calm-plugins/vscode/src/extension/services/local-lens.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..19ed8205c06541f6fc71dca4e6620bd643e551bc
+--- /dev/null
++++ b/calm-plugins/vscode/src/extension/services/local-lens.test.ts
+@@ -0,0 +1,43 @@
++import { describe, expect, it } from 'vitest';
++import { localC4Lens } from './local-lens';
++
++const architecture = JSON.stringify({
++    title: 'Shop',
++    nodes: [
++        { 'unique-id': 'customer', 'node-type': 'actor', name: 'Customer' },
++        { 'unique-id': 'shop', 'node-type': 'system', name: 'Shop' },
++        { 'unique-id': 'api', 'node-type': 'service', name: 'API' },
++    ],
++    relationships: [
++        { 'unique-id': 'shop-composed-of', 'relationship-type': { 'composed-of': { container: 'shop', nodes: ['api'] } } },
++        {
++            'unique-id': 'customer-shop',
++            'relationship-type': { connects: { source: { node: 'customer' }, destination: { node: 'shop' } } },
++        },
++    ],
++});
++
++describe('localC4Lens', () => {
++    it('draws the context level of an unsaved architecture with the default C4 mapping', async () => {
++        const reply = await localC4Lens(architecture, { name: 'shop.architecture.json' });
++
++        expect(reply.title).toBe('Context diagram: Shop');
++        expect(reply.graph.nodes.map((node) => node.id)).toEqual(expect.arrayContaining(['customer', 'shop']));
++        expect(reply.panels[0].blocks[0]).toMatchObject({ type: 'alert', tone: 'info' });
++    });
++
++    it('draws the container level of the requested scope', async () => {
++        const reply = await localC4Lens(architecture, { name: 'shop.architecture.json', level: 'container', scope: 'shop' });
++
++        expect(reply.title).toBe('Container diagram: Shop');
++        expect(reply.graph.nodes.map((node) => node.id)).toContain('api');
++    });
++
++    it('rejects text that is not JSON', async () => {
++        await expect(localC4Lens('{', { name: 'bad.json' })).rejects.toThrow();
++    });
++
++    it('rejects JSON that is not a CALM architecture', async () => {
++        await expect(localC4Lens('{"nodes": [{}]}', { name: 'bad.json' })).rejects.toThrow('not valid CALM');
++    });
++});
+diff --git a/calm-plugins/vscode/src/extension/services/local-lens.ts b/calm-plugins/vscode/src/extension/services/local-lens.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..7b9e089abd07b50e57f23b2a5b711f549cac1846
+--- /dev/null
++++ b/calm-plugins/vscode/src/extension/services/local-lens.ts
+@@ -0,0 +1,12 @@
++import { buildC4Model, type HubData } from '../../../../../calm-hub-extensions/c4/src/model';
++import { c4LensReply, parseLensLevel, type LensReply } from '../../../../../calm-hub-extensions/c4/src/lens';
++
++/**
++ * The C4 lens of an unsaved local architecture, built by the same code as the C4 extension service.
++ * The text is only parsed and projected: it is not sent, written or changed.
++ */
++export async function localC4Lens(text: string, options: { name: string; level?: string | null; scope?: string | null }): Promise<LensReply> {
++    const document = JSON.parse(text) as HubData['document'];
++    const { model, mapping, calmIds } = await buildC4Model({ document }, 'local', options.name);
++    return c4LensReply(model, parseLensLevel(options.level ?? null), options.scope ?? null, mapping, calmIds);
++}

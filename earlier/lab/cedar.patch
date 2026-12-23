@@ -1,0 +1,75 @@
+diff --git a/shared/src/hub/calm-hub-client.ts b/shared/src/hub/calm-hub-client.ts
+index a7ffd22..a20f287 100644
+--- a/shared/src/hub/calm-hub-client.ts
++++ b/shared/src/hub/calm-hub-client.ts
+@@ -190,6 +190,14 @@ export class CalmHubClient {
+         }
+     }
+ 
++    // ── Conventions ─────────────────────────────────────────────────────────
++
++    async getConventionVersions(namespace: string, conventionType: string, id: number): Promise<string[]> {
++        this.logger.debug(`Getting convention versions for namespace=${namespace}, convention type=${conventionType} and id=${id}`);
++        const endpoint = `/api/calm/namespaces/${namespace}/conventions/${conventionType}/${id}/versions`;
++        return this.getVersionsAt(endpoint, 'convention');
++    }
++
+     // ── Narrative documents ─────────────────────────────────────────────────
+ 
+     async createNarrativeDocument(
+@@ -223,9 +231,13 @@ export class CalmHubClient {
+     async getNarrativeDocumentVersions(namespace: string, type: NarrativeDocumentType, id: number): Promise<string[]> {
+         this.logger.debug(`Getting narrative document versions for namespace=${namespace}, document type=${type} and id=${id}`);
+         const endpoint = `/api/calm/namespaces/${namespace}/documents/${type}/${id}/versions`;
++        return this.getVersionsAt(endpoint, 'narrative document');
++    }
++
++    private async getVersionsAt(endpoint: string, resource: string): Promise<string[]> {
+         try {
+             const response = await this.ax.get(endpoint);
+-            this.logger.debug(`Received narrative document versions response: ${JSON.stringify(response.data)}`);
++            this.logger.debug(`Received ${resource} versions response: ${JSON.stringify(response.data)}`);
+             if (!response.data || typeof response.data !== 'object' || !Array.isArray(response.data.values) ||
+                 !response.data.values.every((value: unknown) => typeof value === 'string')) {
+                 throw new HubClientError(0, 'Response does not contain a string values array', `GET ${endpoint}`);
+diff --git a/shared/src/hub/calm-hub-client.spec.ts b/shared/src/hub/calm-hub-client.spec.ts
+index 885ae72..8830645 100644
+--- a/shared/src/hub/calm-hub-client.spec.ts
++++ b/shared/src/hub/calm-hub-client.spec.ts
+@@ -15,6 +15,36 @@ describe('CalmHubClient', () => {
+         client = new CalmHubClient({ calmHubUrl: 'http://localhost:8080' }, ax);
+     });
+ 
++    describe('getConventionVersions', () => {
++        const endpoint = '/api/calm/namespaces/finos/conventions/c4-mapping/3/versions';
++
++        it.each([
++            { values: ['1.9.0', '1.10.0', '2.0.0-SNAPSHOT'] },
++            { values: ['f00dbab', '1a2b3c4', '0cafe12'] },
++            { values: [] },
++        ])('returns $values in Hub order', async ({ values }) => {
++            mock.onGet(endpoint).reply(200, { values: [...values] });
++
++            await expect(client.getConventionVersions('finos', 'c4-mapping', 3)).resolves.toEqual(values);
++        });
++
++        it.each([{}, { values: '1.0.0' }, { values: ['1.0.0', 42] }])('rejects an invalid envelope: %j', async (body) => {
++            mock.onGet(endpoint).reply(200, body);
++
++            await expect(client.getConventionVersions('finos', 'c4-mapping', 3)).rejects.toMatchObject({
++                name: 'HubClientError', status: 0, request: `GET ${endpoint}`,
++            });
++        });
++
++        it.each([404, 500])('wraps HTTP %i with the Hub message and request', async (status) => {
++            mock.onGet(endpoint).reply(status, { error: 'unavailable' });
++
++            await expect(client.getConventionVersions('finos', 'c4-mapping', 3)).rejects.toMatchObject({
++                name: 'HubClientError', status, error: 'unavailable', request: `GET ${endpoint}`,
++            });
++        });
++    });
++
+     describe('narrative documents', () => {
+         const request = { name: 'Payments SAD', description: 'Decisions', documentMarkdown: '---\ntitle: Payments SAD\n---\n# Payments' };
+ 

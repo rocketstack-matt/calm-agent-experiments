@@ -1,0 +1,109 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://calm.finos.org/standards/change-intent/1.0/change-intent.decorator.standard.json",
+    "title": "CALM Change Intent Decorator Standard",
+    "description": "One proposed step against one existing architecture. The intent records requirements, not approval or evidence that the step has run.",
+    "$defs": {
+        "id": { "type": "string", "pattern": "\\S" },
+        "ids": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/id" },
+            "uniqueItems": true
+        },
+        "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "SHA-256 of the exact file bytes, in lowercase hex."
+        },
+        "spec": {
+            "type": "object",
+            "properties": {
+                "id": { "$ref": "#/$defs/id" },
+                "uri": { "type": "string", "format": "uri-reference", "minLength": 1 },
+                "sha256": { "$ref": "#/$defs/digest" },
+                "clauses": {
+                    "$ref": "#/$defs/ids",
+                    "minItems": 1,
+                    "description": "Identifiers of the clauses that define this step in the referenced specification."
+                }
+            },
+            "required": ["id", "uri", "sha256", "clauses"],
+            "additionalProperties": false
+        },
+        "endpoint": {
+            "properties": { "node": { "$ref": "#/$defs/id" } }
+        },
+        "connection": {
+            "$ref": "https://calm.finos.org/release/1.4/meta/core.json#/defs/relationship",
+            "properties": {
+                "unique-id": { "$ref": "#/$defs/id" },
+                "relationship-type": {
+                    "required": ["connects"],
+                    "properties": {
+                        "connects": {
+                            "properties": {
+                                "source": { "$ref": "#/$defs/endpoint" },
+                                "destination": { "$ref": "#/$defs/endpoint" }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "check": {
+            "type": "object",
+            "description": "A worked example for a control on the baseline architecture. It describes the expected result after this step.",
+            "properties": {
+                "control": { "$ref": "#/$defs/id" },
+                "given": { "type": "object", "minProperties": 1 },
+                "expect": { "type": "object", "minProperties": 1 }
+            },
+            "required": ["control", "given", "expect"],
+            "additionalProperties": false
+        }
+    },
+    "allOf": [
+        { "$ref": "https://calm.finos.org/release/1.4/meta/decorators.json#/defs/decorator" },
+        {
+            "type": "object",
+            "properties": {
+                "unique-id": { "$ref": "#/$defs/id" },
+                "type": { "const": "change-intent" },
+                "target-type": { "const": ["architecture"] },
+                "target": {
+                    "maxItems": 1,
+                    "items": { "$ref": "#/$defs/id" }
+                },
+                "applies-to": {
+                    "$ref": "#/$defs/ids",
+                    "minItems": 1,
+                    "description": "Index of existing elements in modify and preserve. It does not confer permission to change them."
+                },
+                "data": {
+                    "type": "object",
+                    "properties": {
+                        "baseline-sha256": { "$ref": "#/$defs/digest" },
+                        "spec": { "$ref": "#/$defs/spec" },
+                        "intent": { "enum": ["maintain", "prepare", "activate"] },
+                        "environment": { "$ref": "#/$defs/id" },
+                        "modify": { "$ref": "#/$defs/ids", "minItems": 1, "description": "Existing nodes whose implementation may change." },
+                        "preserve": { "$ref": "#/$defs/ids", "description": "Existing relationships that must remain unchanged." },
+                        "add": {
+                            "type": "array",
+                            "description": "New connections from nodes in modify to existing nodes.",
+                            "items": { "$ref": "#/$defs/connection" },
+                            "uniqueItems": true
+                        },
+                        "requires": { "$ref": "#/$defs/ids", "description": "Prerequisites to verify independently before starting the step." },
+                        "verify": { "$ref": "#/$defs/check" }
+                    },
+                    "required": ["baseline-sha256", "spec", "intent", "environment", "modify", "preserve", "add", "requires", "verify"],
+                    "if": { "properties": { "intent": { "const": "maintain" } } },
+                    "then": { "properties": { "add": { "maxItems": 0 } } },
+                    "additionalProperties": false
+                }
+            },
+            "required": ["target-type", "applies-to"]
+        }
+    ]
+}
