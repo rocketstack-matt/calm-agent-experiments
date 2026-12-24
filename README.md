@@ -29,13 +29,11 @@ Pick a question. Each experiment has its own folder, with a README that says wha
 | [9](experiments/09-doing-only-todays-step/README.md) | Do agents do only today's step? | Nobody jumped ahead. A worked example fixed the switch |
 | [10](experiments/10-stopping-an-unsafe-release/README.md) | Will a reviewer stop an unsafe release? | 126/126 stopped, given an explicit policy |
 | [11](experiments/11-rename-split-remove/README.md) | What survives a rename, a split and a removal? | 9/9 read their record right, and 7/9 records were still right |
-| [23](experiments/23-two-hundred-changes/README.md) | Does a record stay right for 200 changes? | Updates missed: dated notes 64/300, indexed prose 46/300, CALM 69/300 |
 | [12](experiments/12-review-skill/README.md) | Does a review skill catch more mistakes? | 15/15 faults found with it, and 15/15 without |
 | | **The large migration** | |
 | [13](experiments/13-canvas-migration/README.md) | Can agents move a feature across two products? | Met the design: indexed prose 8/12, CALM 8/12, brief only 0/6 |
 | [14](experiments/14-automated-checks/README.md) | Do automated checks help? | Not in this round: 7/12 without them, 4/12 with them |
 | [15](experiments/15-stronger-checks/README.md) | Do stronger checks help? | A little, perhaps: 6/12 without them, 8/12 with them |
-| [22](experiments/22-plain-paragraphs/README.md) | Does the large migration need an index? | Met the design: plain paragraphs 7/12, indexed prose 4/6, CALM 4/6 |
 | | **Fixing what the checks catch** | |
 | [16](experiments/16-blocking-a-bad-handover/README.md) | Does blocking a bad handover help? | It stopped known failures, but 9/12 were delivered either way |
 | [17](experiments/17-retry-or-change-model/README.md) | After a failure, retry or change model? | A retry fixed compiler errors, not unfinished moves |
@@ -44,8 +42,11 @@ Pick a question. Each experiment has its own folder, with a README that says wha
 | [19](experiments/19-audit-with-questions/README.md) | Do CALM records help an auditor? | All eight scored 11/11, with or without them |
 | [20](experiments/20-recording-from-outside/README.md) | Can we record the work from outside the agent? | What changed, yes. Who did it and who approved it, no |
 | [21](experiments/21-audit-without-questions/README.md) | Can an auditor find a fault by itself? | 95 of 96 found, and nobody traced one to its source |
+| | **Ordinary Markdown against CALM** | |
+| [22](experiments/22-plain-paragraphs/README.md) | Does the large migration need an index? | Met the design: plain paragraphs 7/12, indexed prose 4/6, CALM 4/6 |
+| [23](experiments/23-two-hundred-changes/README.md) | Does a record stay right for 200 changes? | Updates missed: dated notes 64/300, indexed prose 46/300, CALM 69/300 |
 
-If you only read three, I'd start with [13](experiments/13-canvas-migration/README.md) for the main comparison, [5](experiments/05-what-passing-tests-miss/README.md) for how a rule gets lost while every test passes, and [15](experiments/15-stronger-checks/README.md) for the test we got wrong.
+If you only read four, I'd start with [13](experiments/13-canvas-migration/README.md) for the main comparison, [23](experiments/23-two-hundred-changes/README.md) for what happened when agents had to keep the record themselves, [5](experiments/05-what-passing-tests-miss/README.md) for how a rule gets lost while every test passes, and [15](experiments/15-stronger-checks/README.md) for the test we got wrong.
 
 ## Words I use throughout
 
@@ -54,6 +55,7 @@ If you only read three, I'd start with [13](experiments/13-canvas-migration/READ
 | Brief only | The task and the repository, with its normal contributor guides and no design |
 | Indexed prose | An architecture model written in Markdown, with component IDs, a list of connections and numbered rules |
 | Plain paragraphs | The same decisions as ordinary Markdown text, with no IDs, index or numbered rules. Test 22 only |
+| Dated notes | Ordinary Markdown notes, with a new one added for each change and the old ones kept |
 | CALM | The same components, connections and rules as CALM JSON |
 | Guided | Had the design, in any format |
 | Haiku, Sonnet, Sol | Claude Haiku 5.5, Claude Sonnet 5.6 and GPT-6.2 Sol. The reviewers in test 19 were GPT-6.1 Sol |
