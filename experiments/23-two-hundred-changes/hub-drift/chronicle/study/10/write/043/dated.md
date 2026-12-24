@@ -1,0 +1,124 @@
+# Hub before the next release
+
+22 October 2026, before the first integration. Source: 8394ce9158b94e87e80d9cdd61924dd6da892237.
+
+Hub runs on Quarkus. Its Java build targets 21 and the project needs Node 26.0.0 or newer. The Hub web app shows diagrams. Saved node positions use an internal Hub format, outside the CALM specification. The web app uses Hub’s REST API. Hub checks resource permissions on REST requests. The REST audit filter records successful and unauthorised or forbidden POST, PUT and DELETE requests after routing. Database audit entries are append-only. No REST endpoint exposes the log.
+
+The MCP tools are experimental. Their HTTP endpoint is POST /mcp, off unless the operator enables it. The tools also use the stores. MCP requests do not pass through the REST filters.
+
+Permissions distinguish namespaces from flat control domains. The usual deployment requires authentication. The permission checker uses stored grants. For a namespace read, check every level including the namespace. A write or admin grant at any ancestor or the namespace itself covers that action. Write includes read. Admin includes both. A deployment can bypass namespace read checks by enabling public read.
+
+Ordinary namespace creation gives everyone read access there. A named user or the wildcard can receive read or write, but only a named user can be an admin. Global admins bypass the checks. Deleting content requires global admin.
+
+Hub reads and writes through the stores. Store interfaces let Hub choose a backend at runtime. MongoDB is the default. In that mode the stores need an external database. Standalone uses an embedded Nitrite database. The read-only distribution opens a preloaded one without writes. The same store interfaces work without a database server.
+
+The GitHub registry rebuilds from clones on sync. Each namespace maps to a repository and branch. Versions are commit hashes, never latest. It treats standards/ and building-blocks/ as standards. GitHub mode reads the registry without a database. Unsupported writes return 501.
+
+Both databases now use shared helpers to separate headers from versions for architectures, patterns, flows, standards, interfaces, timelines and decision records. Store semantic versions with dots. Decision revisions stay numeric and their titles are on the headers. Control requirements and configurations now use two such helpers. That closes the deferral for controls only. Decorators still share a namespace document and updates overwrite in place. The team agreed to defer the redesign of decorator storage.
+
+The npm packages supply releases 1.0, 1.1 and 1.2. The Hub build bundles the released schemas with a hand-maintained file index. Generated architecture timelines refer to CALM 1.2. To find implementations of a pattern, Hub checks each readable architecture’s $schema when queried. Compare the path to that pattern version, ignoring host and normalising version spellings. A missing pattern version gives 404. Do not infer a match from similar shapes.
+
+24 October 2026, integration 008 (#3437). Source: b142fd9e2ce0cea01fbc4ea142d892364c96e09f.
+
+The npm packages now supply releases 1.0 to 1.3, and Hub’s file index lists and serves 1.3. Hub-generated architecture timelines still refer to 1.2 (`ArchitectureTimelineService.TIMELINE_SCHEMA`), although `calm timeline` in the CLI now writes 1.3. This integration does not give Hub the released deployment standard; how Hub gets standards is still undecided (#3434).
+
+24 October 2026, integration 009 (#3435). Source: 8641908bc71d33a56168bf1e622c6b2d04d7519c. This updates the 008 note on the deployment standard.
+
+Hub’s Nitrite seed (`init-nitrite.sh`) now loads copies of calm-schema’s released decorator standards (deployment and Kubernetes 1.0, control evaluation 1.0) from `calm-hub/mongo/standards/finos.calm/`, no longer from the `calm/draft` copy. Do not edit the copies: release in calm-schema, then copy. They keep their calm.finos.org `$id`, so they are seeded through the numeric standards API, not the name-based one, with deployment first to keep standard id 1. `init-mongo.js` still seeds no standards, although its deployment decorators now name the released deployment standard.
+
+This is an interim arrangement. How Hub gets standards long term is still undecided (#3434). The PR reports that the `$id` URLs return 404 until calm-schema can publish `standards/*`.
+
+24 October 2026, integration 010 (#3440). Source: b19d99b0fe97af4ab57a205d36be02a3f9a15519. This supersedes the earlier statements that generated timelines refer to 1.2.
+
+Hub’s generated (implied) architecture timelines now name CALM 1.3 in `$schema`. A stored timeline that references the architecture still takes precedence and is returned as stored. A new test requires `ArchitectureTimelineService.TIMELINE_SCHEMA` to name the last release in the bundled `versions.txt`, so a schema update must move both.
+
+25 October 2026, integration 014 (#3468). Source: 4dabad5e9242f09a419bf0ad8f6aae54ab5bbef2.
+
+The Hub seed scripts no longer load the 1.0 release candidate schemas, and the 2025-03 draft is deleted, so a new seed has releases 1.0 to 1.3 and the 2026-03 draft only. Seed architectures and controls that declared 2025-03 now declare 1.3. The change has no migration or cleanup for existing databases. 2026-03 is still present although its blocker (#3464) is reported merged. Some AI governance seed data remains invalid against every CALM version (#3469).
+
+25 October 2026, integration 016 (#3461). Source: f241413b9b8c8d55ad3e5fa2388d5cb47eb17c77.
+
+Both read-only images (native and static) now default `CALM_HUB_BASE_URL` to `https://hub.calm.finos.org`, so wherever they run, name-based documents are served with `$id`s under the public Hub, not localhost. Operators can override it at run time (`-e`). The application default stays `http://localhost:8080`; the MongoDB images are unchanged. The read-only smoke test now checks the public `$id`.
+
+26 October 2026, integration 021 (#3376). Source: 4f26674bb71eebd1bc2d055e3930694a296d35cc.
+
+Correction to the GitHub registry note: the folder alias is now `standard-nodes/`, not `building-blocks/`. `standards/` and `standard-nodes/` list as Standards; `building-blocks/` is no longer recognised by folder name, so repositories using it must rename it (the code comment about existing repositories keeping working does not hold for them).
+
+The VS Code extension is now a Hub client. It reads `/api/calm/auth/config`, namespaces, standards, patterns and control requirements, so changes to those APIs affect it. It keeps tokens in VS Code secret storage, keyed by Hub URL.
+
+Sign-in uses Hub endpoints that already existed but were not recorded here: public `/api/calm/auth/plugin-login` and `plugin-callback`. The Hub binds the pending sign-in (in memory, 10 minutes) to a cookie. The browser exchanges the code with the identity provider using PKCE, then passes the ID token (else the access token) in the query string to a `localhost` callback. The extension listens on 127.0.0.1 and checks its nonce.
+
+Temporary exception: a Standard is a JSON Schema, but the extension reads Hub standards as one-node CALM architectures (`nodes[0]`), and GitHub mode accepts that shape and serves `.md` siblings. The maintainer allowed this to merge for OSFF NY only. Under #3228 the extension must read JSON Schemas, and Hub must drop the `standard-nodes/` alias and Markdown Standards. This is not approval of the shape as a contract.
+
+The extension writes a Hub `definition-id` (`<ns>:standards:<custom id>@<version>`) only when the standard has a custom ID.
+
+26 October 2026, integration 022 (#3480). Source: e6fe2e03deba8b8db10f3b9dd039f1e22e26f6af.
+
+Standalone and read-only Hub now use Nitrite 5.4.2, which deserialises only allowlisted types (Nitrite and JDK) from the database file. Nitrite stores must not persist `org.bson` objects. The Nitrite decorator store now parses with Jackson, so extended-JSON keys such as `$numberDecimal` stay plain data there; the MongoDB store still uses `Document.parse`.
+
+Upgrade limit: writable standalone additionally allows `org.bson.Document`, so decorators written before Nitrite 5 stay readable. Keep that allowance while such files may exist (no migration was added). Read-only mode does not have it, so an older read-only database holding such decorators needs re-seeding. From the code (not tested), older decorators holding other `org.bson` types, such as `Decimal128`, are still blocked.
+
+26 October 2026, integration 023 (#3496). Source: 732edbf02e193618bf0c22d95db2c016f255c1bd. This supersedes the earlier statements that the 2026-03 draft remains.
+
+The 2026-03 draft is deleted. Mongo and Nitrite seeds now load only releases 1.0 to 1.3, from the npm copy. Hub seeding and read-only images no longer depend on `calm/`, which holds only CALM's own architecture. `CALM_SCHEMA_BASE_PATH` and `init-nitrite.sh -s` are removed. No migration or cleanup covers existing databases. The CLI and CALM Server no longer bundle drafts, so documents declaring 2026-03 do not validate offline.
+
+calm.finos.org still serves the 2025-03 and 2026-03 draft URLs. Removal waits for hub.calm.finos.org to be redeployed, as its seed documents declared 2025-03. Some Mongo seed data still declares the long-removed 2024-04 draft (#3495).
+
+26 October 2026, integration 026 (#3510). Source: ed5b066203b39b816c3cb723470039c945724b89. This supersedes the #3495 statement above.
+
+The Mongo seed's placeholder flows and architecture now declare CALM 1.3, not the 2024-04 draft. Only seeding changed; no migration updates existing databases. `calm-hub/k8s/` is deleted (the PR reports those manifests could not work), so the repository no longer supplies them for deploying Hub. The PR also reports that the traderx "Add or Update Account" seed flow is still invalid against its declared 1.2.
+
+27 October 2026, integration 028 (#3513). Source: f68a223619802519595c3e3ef23ef6cdb7425cc1.
+
+Both Hub seeds' patterns now declare CALM 1.3, not a `calm/schemas/2025-03/` path that never resolved. Only seed data changed; no migration updates existing databases.
+
+Correction to the 023 note: #3534 (per #3240) restored the 2026-03 draft because early adopters still use it (#3532). At this source it is in `calm/draft/2026-03/` and the CLI bundles it again; CALM Server does not. #3240 reports that #3534 also puts it back on calm.finos.org (not checked live). Removal awaits confirmation (#3533). Hub seeds were not given the draft back. Removal of the hosted 2025-03 draft is tracked in #3507, because OpenRewrite declares it.
+
+29 October 2026, integration 033 (#3559). Source: e0a35257e05d0f05fa5f358b34977f469b60d272. This supersedes the #3469 statement in the 014 note.
+
+The AI governance control requirements and the `mcp-api-pipeline` architecture in both seeds now use the CALM control shapes. A new test, `shared/src/calm-hub-seed.spec.ts`, reads Hub's seed files and validates them against their declared release `$schema`; it skips patterns and jq-built documents. Hub itself still does not validate when seeding, and no migration updates existing databases.
+
+The traderx "Add or Update Account" flow is unchanged here, although the test reads it. Whether the 026 report that it is invalid still holds was not verified (no test run seen).
+
+2 November 2026, integration 034 (#3587). Source: 03f31f376ebcadcf2b2a7a95e0180bde748dc9f1.
+
+Node colours are a shared document contract: `metadata['standard-node-style']` (`background`, `text`). The VS Code SVG import and canvas now use only that key, and the Hub web app visualiser reads it. `fidelity-style` and `building-block-style` are no longer read. #3550 asked for no compatibility reads, and the merge adds no migration, so nodes with only an old key show default colours.
+
+2 November 2026, integration 035 (#3576). Source: e4b25ea129ad7c2035c0d4c043d09e1d51b5c7db.
+
+Saved layout identity: the Hub web app now draws a node once in each of its containers. The drawing in the last container that does not close a cycle (the one used before) keeps the CALM `unique-id`, so existing saved positions still apply. Copies are keyed `<id>__in__<parent drawing id>` (with a numeric suffix on collision), so saved layout ids need not be CALM node ids. No migration: a node listed in both a container and one inside it now draws in the inner one, so an old position may need a layout reset. CALM Lab's separately maintained port of the renderer got the same drawing change.
+
+5 November 2026, integration 037 (#3579). Source: 45a9df67baa9ccd2865053028c76c580bea4a9ee.
+
+Agreed extension design (#3396), not current behaviour: the merge adds only ADRs 0009–0012 under `calm-hub/decisions/`. The maintainer approved the PR ("good with all these decisions"), but the ADRs and index still say Proposed, and this merge builds nothing (the proof of concept is on a branch).
+
+- Runtime: external HTTP services behind a Hub JAX-RS proxy. Hub loads no extension code. Only the operator installs them, read at start up. Built-in features are not extensions.
+- Identity: Hub never forwards the user's token (this replaces #3396's proposal to pass it). It sends a short-lived, request-bound, Hub-signed assertion; extensions call Hub with their own least-privilege service account and may therefore see data the user cannot, so results need filtering.
+- Proxy: each route declares a scope; host pinning, header allow-lists, sandbox CSP, limits and audit. Read-only Hub allows non-GET only on `readOnly` routes. With auth off, enabled extensions stop start up unless explicitly opted in. MCP must use the same proxy service.
+- Contract: a validated `extension.json` with an integer `hubApi` version; backend URL and enablement come from configuration.
+
+Native-image JWT signing and schema validation, and streaming, are still untested.
+
+8 November 2026, integration 039 (#3580). Source: 45cd21e39c5e48c2d8330fc997cdc50168601cc7. This extends the 037 design note.
+
+Still design, not current behaviour: the merge adds only ADRs 0013–0014 and amends 0012 and the index. The maintainer approved the PR after the author accepted their requested changes, but the ADRs still say Proposed and nothing is built here.
+
+- UI tiers: Hub draws stored decorators (`contributes.decorator-views`, no route, the one exception to route references); then Hub renders JSON blocks, with the block schema published and versioned by `hubApi`; later, extension code only in a cross-origin sandboxed iframe that never receives a token. No extension code in Hub's origin, as scripts there can read the OIDC token in Web Storage. No Module Federation or shared React.
+- `designer-tab` is for views computed on request; stored results must be decorators. This replaces #3396's Deployments tab extension: Deployments is to become a decorator view and `DeploymentPanel` to be removed (#3620).
+- Before the iframe tier, Hub needs a Content-Security-Policy.
+- CLI: generic `calm hub extensions list|describe` and `calm hub ext <id> <command>`; no subcommands generated from the network and no overriding built-ins.
+- MCP: one tool per command (`ext_<id>_<command>`), registered at start up, through the same proxy service; scope checked at call time. Commands a read-only Hub cannot run are neither registered nor listed.
+
+Open: native-image `ToolManager` registration and security context are untested (fallback: static `extensions_list` and `extensions_call`, the latter marked destructive). How a tool handler gets the caller's identity must be answered before ADR 0014 is accepted.
+
+8 November 2026, integration 040 (#3631, first PR of #3608). Source: ae174251590fbef79a4a99689f2c76a21605f553.
+
+Hub's name-based API (`/calm/namespaces/{namespace}/timelines/...`) now serves timelines, with the same `-SNAPSHOT` (mutable) and release (immutable) lifecycle as the other name-based types. Writes need a top-level `title`. Numeric timeline endpoints remain: version reads accept snapshots, writes do not. CLI and shared support is not in this merge.
+
+The architecture timeline endpoint now matches stored timelines by the architecture's mapped URL as well as its numeric path, and reads each timeline's highest release (newest snapshot only if it has no release), so a draft does not shadow a release.
+
+10 November 2026, integration 042 (security fix, no public PR). Source: 379e346fc7b0d2ea7970ea31298de0d22744b266.
+
+Search now enforces domain read grants on controls. Before, REST global search and the MCP search tool returned controls from every domain, although the control endpoints returned 403. Domains are flat: a read, write or admin grant (own or `*`) makes one readable. No filter applies with auth disabled, public read (which covers domains as well as namespaces) or global admin.
+
+Contract: `SearchStore.search` takes readable namespaces and readable domains. Mongo and Nitrite filter controls by domain (held in the control header’s `namespace` field) and skip a result with no owner when a filter applies. GitHub mode’s controls belong to namespaces, so its namespace filter covers them. This changes search only; MCP still bypasses the REST filters.

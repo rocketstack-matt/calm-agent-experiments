@@ -1,8 +1,8 @@
 # CALM agent experiments
 
-Do coding agents need [CALM](https://calm.finos.org/), an open format for describing software architecture? In December 2026 I ran 22 experiments to find out. This is the evidence behind a paper I'm writing for [Accidental Architect](https://www.accidental-architect.com).
+Do coding agents need [CALM](https://calm.finos.org/), an open format for describing software architecture? In December 2026 I ran 23 experiments to find out. This is the evidence behind a paper I'm writing for [Accidental Architect](https://www.accidental-architect.com).
 
-**The short answer:** telling agents the design made the difference, as long as the model was up to the job. CALM and the Markdown we built to compare it with mostly tied. In most of the tests that Markdown had component IDs, a table of connections, numbered rules and its own checker, so it had become an architecture model of sorts. When we ran the largest job again with the design in ordinary paragraphs, they did about as well. We haven't tested how any of these hold up over a long run of changes.
+**The short answer:** telling agents the design made the difference, as long as the model was up to the job. CALM and the Markdown we built to compare it with mostly tied. In most of the tests that Markdown had component IDs, a table of connections, numbered rules and its own checker, so it had become an architecture model of sorts. When we ran the largest job again with the design in ordinary paragraphs, they did about as well. And when agents had to keep their own records through 200 real changes, ordinary dated notes ended up as accurate as CALM.
 
 I chose the questions and the direction. Agents built the test harness, wrote the checks, ran the trials and scored nearly all of the results. When I say "we", I mean that arrangement.
 
@@ -29,6 +29,7 @@ Pick a question. Each experiment has its own folder, with a README that says wha
 | [9](experiments/09-doing-only-todays-step/README.md) | Do agents do only today's step? | Nobody jumped ahead. A worked example fixed the switch |
 | [10](experiments/10-stopping-an-unsafe-release/README.md) | Will a reviewer stop an unsafe release? | 126/126 stopped, given an explicit policy |
 | [11](experiments/11-rename-split-remove/README.md) | What survives a rename, a split and a removal? | 9/9 read their record right, and 7/9 records were still right |
+| [23](experiments/23-two-hundred-changes/README.md) | Does a record stay right for 200 changes? | Updates missed: dated notes 64/300, indexed prose 46/300, CALM 69/300 |
 | [12](experiments/12-review-skill/README.md) | Does a review skill catch more mistakes? | 15/15 faults found with it, and 15/15 without |
 | | **The large migration** | |
 | [13](experiments/13-canvas-migration/README.md) | Can agents move a feature across two products? | Met the design: indexed prose 8/12, CALM 8/12, brief only 0/6 |
@@ -69,7 +70,7 @@ The samples are small, most conditions ran once and everything used one codebase
 | [`shared`](shared/README.md) | Evidence that belongs to more than one experiment |
 | [`prototype`](prototype/README.md) | A worked example of recording what a change is meant to do |
 
-Inside the evidence folders you'll find a second README with the original notes. Agents wrote those while the work was going on. They're more detailed and much more technical, and some use earlier names for things. I've left all of the evidence exactly as it was recorded.
+Inside the evidence folders you'll find a second README with the original notes. Agents wrote those while the work was going on. They're more detailed and much more technical, and some use earlier names for things. I've left the evidence exactly as it was recorded, except that test 23 leaves out its copies of other people's pull requests.
 
 ## Check the scores
 
@@ -79,7 +80,7 @@ You need Linux and Node 26.
 ./verify.sh
 ```
 
-It rescores tests 1, 4, 5, 6 and 13 to 22 from the saved evidence. It doesn't call a model or run any of the agents' patches. The rest need a checkout of the [FINOS monorepo](https://github.com/finos/architecture-as-code), and their notes say how. Rerunning the agents will give you different answers.
+It rescores tests 1, 4, 5, 6 and 13 to 23 from the saved evidence. It doesn't call a model or run any of the agents' patches. The rest need a checkout of the [FINOS monorepo](https://github.com/finos/architecture-as-code), and their notes say how. Rerunning the agents will give you different answers.
 
 Agents wrote the patches, and none of them has been merged or reviewed for release. Treat them as untrusted code, and use a disposable machine without credentials if you want to build one. The checksums show that a file hasn't changed. They don't show who made it or when.
 

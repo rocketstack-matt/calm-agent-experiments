@@ -1,0 +1,722 @@
+{
+  "$schema": "https://calm.finos.org/release/1.2/meta/calm.json",
+  "metadata": {
+    "revision": "a71aebf4ea549e4065da280811ac0215677aab48",
+    "decisions": {
+      "extension-design-status": {
+        "node": "server",
+        "text": "Approved docs-only PR #3582 accepts the extension design in ADRs 0009–0017 (0010 was already Accepted). It neither ships nor authorises implementation of the remaining work. The CALM timeline keeps calm-4 current and adds calm-5 and its Hub detail as a future state with no valid-from. The current model shows implemented connections only."
+      },
+      "convention-types": {
+        "node": "server",
+        "text": "Approved PR #3744 implements ADR 0019: conventions are typed, versioned JSON settings for tools, not Standards, Control Configurations or operator settings. Authenticated GET /api/calm/convention-types lists type names and schema IDs from a code registry. Only c4-mapping ships. Hub validates convention bodies offline against the schema for the path type; unknown types, invalid JSON or schema mismatches, and content over 1 MiB give 400. ADR 0019 calls for startup failure on a missing or broken schema; merged validation checks resources and IDs when its CDI bean is constructed, with no explicit eager startup hook. The bundled C4 schema is a temporary copy of the calm-schema proposal, to be replaced with the published standard. Extension-defined types remain unimplemented. The C4 lens service consumes the namespace default (#3771); the Diagram tab exposes that lens when the extension is enabled and applicable (#3749)."
+      },
+      "convention-browser": {
+        "node": "browser",
+        "text": "Approved PR #3746 adds read-only convention discovery to the namespace page, not a browse resource with its own tab, count or detail route. The merged browser lists local conventions per registered type and displays the server-resolved default, including an ancestor source. It treats 204 as no default and 404 as an error; a failed type lookup hides the section and a failed list or default read hides only that type. It neither edits conventions nor applies their JSON to render diagrams. The server API and access rules are unchanged."
+      },
+      "convention-rest": {
+        "node": "server",
+        "text": "Under /api/calm/namespaces/{namespace}/conventions/{type}, READ lists conventions and versions and reads a version at /{id}/versions/{version}. WRITE creates a convention at 1.0.0 or appends a semantic version. POST uses name, description and a JSON string in conventionJson. Versions are immutable; a duplicate gives 409. There is no deletion of conventions or versions; only a default can be removed. REST reads accept semantic versions or a commit SHA."
+      },
+      "convention-defaults": {
+        "node": "permissions",
+        "text": "ADR 0019 sets one default per namespace and convention type. REST PUT and DELETE at /default require namespace ADMIN. PUT pins an existing version of that type in the same namespace. REST and MCP resolve with READ on the requested namespace under the existing hierarchy rules, without checking the source namespace again. The service walks dotted names from the requested namespace to the root, skips missing targets with a warning, and returns the first usable default with source namespace, ID, version, JSON and inherited. Approved PR #3745 amends ADR 0019 and implements HTTP 204 for an existing namespace with no usable default, replacing 404 in that case. An unknown namespace still gives 404 and an unknown type gives 400. MCP still reports no default when none applies. A namespace that contains conventions or defaults is not empty and cannot be deleted."
+      },
+      "convention-cli": {
+        "node": "cli",
+        "text": "Approved PR #3745 adds convention push, pull and list through CalmHubClient. The client returns undefined for a 204 default lookup and raises an error for 404, allowing consumers to distinguish absence from an invalid namespace. Without an ID, explicit CLI pull requests the inherited default and fails if none applies; with an ID it reads the named or latest version. Push matches by name within namespace and type (explicit name or unique-id, not $id), refuses ambiguous names, and versions changes to content or an explicitly supplied description. Setting the default is a separate ADMIN operation: if it fails after creation, the version remains. The planned docify C4 consumer is not wired by this merge."
+      },
+      "convention-storage": {
+        "node": "storage",
+        "text": "MongoDB and Nitrite use shared header/version helpers in conventions and conventionVersions, keyed by namespace, type and numeric ID, with one counter across types. conventionDefaults stores the ID and canonical version. MongoDB migration 16 to 17 adds unique header, version and default indexes; Nitrite replaces the default under a store lock. GitHub mode reads conventions/<type>/*.json from the namespace repository without schema validation. Versions are commit SHAs; the default reads <type>/default.json itself at clone HEAD, even when another file has the same unique-id and numeric ID. Ordinary ID lookups still take the first matching entry. GitHub writes are unsupported (501 when reached); Hub read-only mode still rejects writes."
+      },
+      "convention-mcp": {
+        "node": "mcp",
+        "text": "When MCP is enabled, ConventionTools exposes READ-only listConventions, listConventionVersions, getConvention and getNamespaceDefaultConvention through the same service as REST. getConvention accepts a semantic version or a GitHub commit SHA. Resolving a default does not take a version argument."
+      },
+      "mcp-read-versions": {
+        "node": "mcp",
+        "text": "Approved PR #3761 aligns built-in MCP version reads with their REST counterparts so clients can pass GitHub list versions back to get tools. The merged tools accept semantic versions or commit SHAs (7–40 lowercase hex characters) for architectures, patterns, standards, interfaces, timelines, controls and conventions. Only the first five also accept -SNAPSHOT. MCP write version arguments remain semantic-version only; permissions and storage behavior are unchanged."
+      },
+      "image-release-identity": {
+        "node": "server",
+        "text": "Approved PR #3725 makes each new X.Y.Z Docker image tag, including variant suffixes, identify one release commit. This is not retroactive: 0.7.6 was reused. The merged release builds all variants from the release PR's merge commit after its OSV scan passes and refuses existing version tags; Docker Hub immutability enforcement was optional, not verified. X.Y and latest are movable release aliases. Main builds publish only main and SHA tags. The EC2 demo defaults to the moving main-read-only-native tag, not the scanned release channel; existing overrides and the live deployment were not verified."
+      },
+      "extension-runtime-proposal": {
+        "node": "server",
+        "text": "ADR 0009 accepts operator-only startup registration and out-of-process HTTP extensions behind Hub's proxy, with no runtime install API or third-party code in Hub's process. PRs #3704, #3706 and #3707 ship registration, discovery, signing and the JAX-RS proxy. The browser and CLI call REST; MCP calls the shared service (#3712). Bundled manifests are declarative; the accepted internal CDI interface for built-in validation is not built. A custom image with in-process Java is not a supported extension path."
+      },
+      "extension-identity": {
+        "node": "server",
+        "text": "Approved PR #3706 accepts ADR 0010: never forward the user's credential. Approved PR #3707 sends a request-bound calm-ext+jwt in X-Calm-Hub-Identity by default, never caller tokens or cookies. Backends verify with Hub's public keys and use separate least-privilege service accounts if they call protected Hub APIs. Approved PR #3771 adds caller-scoped hubData delivery without a service account and allows the operator to set calm.extensions.\"<id>\".send-identity=false. The merged registry permits this only if every declared route is GET or readOnly. Hub still authenticates the caller and checks scope; it omits the assertion and needs no signing keys for that extension. Hub is to filter search and chat context and results by caller READ grants; hubData is not generic search or chat filtering. Backends must enforce caller visibility for their own data, especially on authenticated routes with no Hub resource grant. Assertions omit email, groups and roles; no-auth uses a shared principal. Proxy-auth must prevent direct access to Hub because it trusts Remote-User."
+      },
+      "extension-identity-claims": {
+        "node": "server",
+        "text": "The signer uses calm.hub.base-url as issuer (default http://localhost:8080), the principal as subject and extension ID as audience. Claims include iat, exp, jti, auth, hubApi, route, scope, htm and htp; the proxy supplies the method and normalized route-relative path with canonical query. It supplies ns only for namespace scopes and dom only for domain scopes; dom extends the ADR's claim table. The signer adds bdh (SHA-256) only for non-empty buffered bytes. Hub rejects bearer tokens of type calm-ext+jwt with its own 401 in every auth mode, without depending on OIDC provider availability."
+      },
+      "extension-identity-keys": {
+        "node": "server",
+        "text": "Hub signs with JDK Signature, not a JWT library (native-image compatibility rationale; native signing not verified by the reported checks). calm.extensions.identity configures private-key-location, public-key-locations and ttl-seconds (default 60; 1–300). Hub loads operator-supplied PEM files at startup: a PKCS#8 private key and its matching public key first. RS256 requires RSA of at least 2048 bits, ES256 requires P-256, and shared secrets are refused. Other distinct public keys verify only; retain the old public key for at least the assertion lifetime during rotation. Invalid settings fail startup. Public GET /api/calm/auth/jwks returns only public verification keys, or an empty keys array with no keys configured. Profiles that override public.paths must keep this route public."
+      },
+      "extension-proxy": {
+        "node": "server",
+        "text": "Approved PR #3707 ships the REST slice of ADR 0011 at /api/calm/extensions/{id}/api/{route path}. Only enabled, declared method/path pairs are forwarded. The most literal matching route wins; namespace and domain come only from matched path parameters. Hub rejects traversal, matrix parameters, encoded slashes and encoded route literals; a parameter is one segment. Every scope requires a signed-in caller even with public read enabled. Hub uses its existing resource permission checker. The REST read-only filter delegates normal proxy paths to the service, which admits GET and routes marked readOnly subject to scope checks; other mutating REST paths remain blocked. Approved PR #3712 uses the same service rules and signed caller assertion for MCP without going through JAX-RS filters."
+      },
+      "extension-proxy-transport": {
+        "node": "server",
+        "text": "Hub pins the operator-configured backend origin and does not follow redirects. HTTPS is required except for loopback or explicit per-extension allow-http. Enabled extensions with routes block startup with auth off unless the operator sets calm.extensions.allow-without-auth=true for local development; then every caller is a global admin. Global defaults with per-extension overrides cap connect and whole-call time, request and response bytes, and concurrent calls per extension. POST requires a JSON Content-Type even with no body; other forwarded bodies must be JSON. Hub allowlists headers and reply media types, marks replies private and applies a sandbox CSP. Redirects other than 304, backend 401/407/5xx and unusable replies become generic 502; timeouts become 504. Accepted ADR 0011 is partly built: Hub buffers replies, including event-stream media. Streaming and its concurrency cap, idle timeout and maximum duration are not built."
+      },
+      "extension-hub-data": {
+        "node": "server",
+        "text": "Approved PR #3771 amends ADR 0010. Merged hubData routes must be readOnly POST with read scope and namespace, resourceType and resourceId path parameters; CLI/MCP commands cannot name them. After scope and concurrency checks Hub replaces the caller body with bounded JSON (hubApi, requested document, conventions and available links); bdh binds the actual bytes when signed. Document reads require a version query and support architectures and patterns by numeric or mapped ID. Hub reads up to 50 directly linked detailed architectures from the same namespace on this Hub. A requested convention default uses normal inheritance; Hub follows at most eight same-Hub, same-type extends links and checks caller READ on each linked namespace. Missing linked data is omitted; Hub does not fetch remote links. The configured backend receives this data, including private architecture data when the caller can read it."
+      },
+      "extension-private-namespaces": {
+        "node": "permissions",
+        "text": "PR #3707 review explicitly accepted the merged behavior: personal and other private namespaces can be targets under ordinary scope rules. An authorized call can disclose namespace context and data to an external backend that can retain it outside Hub access control. ADMIN on the personal root permits descendant write and admin routes under ADR 0018 but does not itself grant descendant READ. No personal-namespace opt-in, exclusion or direct-grant requirement was adopted."
+      },
+      "extension-manifest-proposal": {
+        "node": "server",
+        "text": "Accepted ADR 0012 uses one hubApi version for the manifest, assertion and UI context. Additive changes can stay on the same version; a change to a new version requires at least one minor release of overlap. The registry, REST proxy, browser, CLI and MCP use the manifest, and Hub and the browser currently support only hubApi 0. No version transition has shipped. Native manifest resources and reflection are configured, but native validation was not verified by the reported checks."
+      },
+      "extension-manifest-registry": {
+        "node": "server",
+        "text": "Approved PR #3704 implements operator-only startup discovery from calm.extensions.dir/<id>/extension.json and an indexed built-in classpath source. Approved PR #3709 ships control-evaluation and deployment there as route-free, declarative extensions, loaded even without an operator directory. Operators can disable or order them with the usual per-ID settings. Hub validates against the bundled, closed hubApi 0 schema, then checks identities, scoped route parameters, equal-priority route overlaps and route references in commands and contributions. The IDs dir, identity, http and allow-without-auth are reserved for settings. Decorator view IDs must be unique across enabled extensions. A views-only manifest needs no route, backend URL or signing keys. A bad manifest or invalid setting for a known ID still stops startup, even if disabled. An unfillable designer-tab path warns. The registry itself does not validate command input and output as JSON Schemas; MCP checks those separately for tool registration."
+      },
+      "extension-discovery-api": {
+        "node": "server",
+        "text": "Per-ID properties or environment variables set enablement (default true), order (default 0), backend URL, send-identity (default true) and transport overrides. Recognised settings for unknown IDs warn. An enabled extension declaring routes requires a backend URL that meets transport policy, and signing keys if it sends identity, even if read-only discovery hides every route. Authenticated GET /api/calm/extensions returns enabled manifests in a values array, sorted by order then ID, without backend URLs, notation contents or caller-specific scope filtering. With calm.readonly=true, it keeps GET or readOnly routes and drops dependent commands and contributions for removed routes; route-free decorator views remain. MCP registers from this same available registry view but also checks command schemas."
+      },
+      "extension-logo-assets": {
+        "node": "server",
+        "text": "Approved PR #3810 adds optional logos to hubApi 0 without changing manifests that omit them. The merged manifest takes a required light filename and an optional dark filename when logo is present. Hub loads sibling PNG, JPEG, WebP or SVG files from operator directories or bundled resources at startup, never from remote URLs. Missing or invalid declared assets fail startup. Hub keeps the validated bytes in memory, caps reads at 256 KiB plus one byte to detect oversize files, limits raster dimensions to 2048 per axis, and rejects active and external SVG content, including XML base references. Discovery returns filenames, not bytes. Authenticated GET /api/calm/extensions/{id}/logo/{light|dark} serves only enabled extensions and declared variants, including on read-only Hub; unavailable variants return 404. Responses use private revalidation with ETags and a sandbox CSP."
+      },
+      "extension-logo-rendering": {
+        "node": "browser",
+        "text": "The merged #3810 UI builds same-origin Hub asset paths from the extension ID and theme variant; filenames and URLs supplied by extensions are not fetch targets. The browser supplies Hub auth, checks response type and size, and renders only an img with an opaque-origin data URL, never inline markup or a Hub-origin blob URL. The extension name stays visible; missing dark variants use the light logo and absent, loading or failed images use the existing marker. Failures do not prompt sign-in or interrupt navigation. #3797 proposed search and chat attribution and shared asset rules for organisation branding; this merge ships neither search/chat attribution nor organisation branding."
+      },
+      "extension-ui-proposal": {
+        "node": "browser",
+        "text": "Accepted ADR 0013 keeps third-party code out of Hub's origin while the OIDC token is in Web Storage, with no operator override, Module Federation or shared React runtime. Hub ships route-free decorator views (#3705, #3709), Hub-rendered JSON blocks and actions (#3708), and designer contributions in a shared Extensions tab (#3713). Approved PR #3771 adds a data-only lens contract and renderer under ADRs 0012 and 0013. Approved PR #3749 implements the ADR's Diagram-tab placement; C4 is an optional sidecar lens, not a built-in tab, and the browser does not fetch its mappings. Stored results remain decorators; extension search, chat and separate designer tabs are not built. The accepted but unbuilt iframe tier loads only screens and designer contributions from allowlisted extension origins, sandboxed without allow-same-origin. Hub keeps its own frame denial; the message bridge passes no tokens and data stays behind the proxy."
+      },
+      "extension-lens-contract": {
+        "node": "server",
+        "text": "A hubApi 0 diagram-lens declares a route, view query parameters and a sibling notation file. ADR 0013 describes GET; the merged loader permits GET or a read-only POST with hubData, as used by both lens services. It rejects reserved parameter names, unsupported path context and invalid notations at startup. Under approved PR #3749, startup fails on duplicate lens IDs among enabled extensions or on a manifest using the built-in IDs calm or json, even if that manifest is disabled. Hub serves authenticated lens and notation schemas under /api/calm/extensions/schema/0/, the core notation at /notations/core and the lens notation at /{id}/lenses/{lens}/notation under the extension API. The route returns a bounded tagged graph of nodes, edges and groups; the browser checks replies, filters view parameters, lays out non-fixed graphs with ELK in a web worker and generates SVG from validated closed geometry and styles. No extension code or markup runs in Hub's origin, and the browser only calls Hub."
+      },
+      "extension-lens-navigation": {
+        "node": "browser",
+        "text": "Merged PR #3749 puts CALM and JSON first in the Diagram tab, then applicable lenses from the enabled extension registry in registry order. Legacy ?tab=json redirects to ?lens=json. An extension deep link waits while the registry loads; an unknown or inapplicable lens falls back to CALM, and a failed registry leaves only the built-ins. Version links carry the active non-default lens ID and its declared view parameters. Re-selecting the active lens keeps its parameters; lens-only changes preserve the selected element. A graph link can set view parameters and select a CALM element in one navigation. Layout controls, component search, decorator overlays and version comparison remain CALM-only."
+      },
+      "extension-lens-services": {
+        "node": "extension-backends",
+        "text": "PR #3771 ships separate stateless C4 and EA Layers services, not Hub built-ins. C4 uses @finos/calm-models/c4 with the supplied detailed architectures and inherited c4-mapping default, falling back to the bundled mapping if none exists; external mapping parents require operator-allowlisted HTTPS hosts and bounded fetches. EA Layers consumes plain architecture JSON without CALM Models. JVM and native Compose profiles run both as sidecars; their matching manifest and notation must be in the shared extension directory before Hub starts. A hosted operator installs the files and configures the service root; FINOS hosting is not shipped. The documented Kubernetes native-sidecar setup requires Kubernetes 1.29 or later, not a global Hub minimum. Services accept a configured sidecar Hub or registered issuer/key sets, or explicitly allow any caller in open mode. Signed calls bind method, path, query and body; verifiers use configured JWKS locations or inline keys and refresh aged keys on use after five minutes, rejecting failed refreshes. No protected Hub callback or persistence is required; remote hosting sends the architecture to the provider on each request."
+      },
+      "extension-ui-blocks": {
+        "node": "browser",
+        "text": "Approved PR #3708 ships registry-driven screens (/extensions/:extensionId/:contributionId), designer tabs, home cards, node detail panels and actions. The app shares one registry load, drops malformed or unsupported entries, and retries failures with backoff except registry 401, which prompts sign-in. Extension failures stay in their slots. Non-action slots call GET and check hubApi and the blocks array, not the full schema. The merged contract includes markdown, keyValue, stats, table, cards, alert and links. Markdown skips HTML and does not load images; external links allow only HTTP(S), and structured Hub targets refuse dot segments. Hub serves the bundled hubApi 0 schema at authenticated GET /api/calm/extensions/schema/0/blocks.schema.json; publication is not proxy reply validation."
+      },
+      "extension-ui-placement": {
+        "node": "browser",
+        "text": "Approved PR #3713 replaces #3708's per-extension tabs and links with Hub-owned placements. Home shows one card per extension with a screen or landing-card declaration; it links to the first screen and may fetch a headline from a landing card without resource context. The side menu lists each screen. Designer tabs and actions appear only in the shared Extensions tab (?tab=extensions) on architecture and pattern pages, including actions that need no context; the merged UI has no home or toolbar actions and no redirect for old per-extension tab IDs. Node details group detail panels in an Extensions section. Resource and node groups have one collapsible body per extension; closed bodies do not initiate requests. The shared tab is hidden while the registry loads, but the link is kept."
+      },
+      "extension-ui-context-and-actions": {
+        "node": "browser",
+        "text": "Tier 1 calls only Hub's REST proxy. Available context fills encoded route parameters and is sent as query data, also as JSON except on GET and DELETE: namespace, resource, resourceType, resourceId, version and selectedElement. It is not an access grant. A dropped file hides the resource Extensions tab and node detail panels; leaving it clears its selection before restoring loaded context. Merged #3713 omits detail panels and skips card headline requests when their paths cannot be filled. It hides unsupported designer-tab paths and shows a hint without a request when an action or designer tab is blocked only by the lack of a usable selected node. The UI and Hub loader share a test fixture for designer-tab path names: namespace, resourceType, resourceId, version and selectedElement. The loader still warns rather than rejects unsupported names. Standalone screens may show a slot error for unavailable path context. An action not marked readOnly requires confirmation for the captured target. The UI prevents concurrent runs of the same action and does not abort a confirmed write on unmount. Its outcome stays with the initiating placement until its next run and identifies the old target after selection changes; read outcomes clear on context change. A failure does not establish that the backend made no write."
+      },
+      "extension-commands-proposal": {
+        "node": "mcp",
+        "text": "Accepted ADR 0014 covers generic CLI dispatch (#3710) and MCP registration (#3712). With calm.mcp.enabled, Hub registers one ToolManager tool per eligible enabled command at startup, named ext_<id>_<command> and sorted by name. Discovery does not filter by caller scope; the handler injects SecurityIdentity and the shared proxy checks scope on each call. Read-only Hub registers only GET or readOnly routes. Native registration and caller identity were not verified. The conditional static list/call fallback did not ship."
+      },
+      "extension-command-cli": {
+        "node": "cli",
+        "text": "The CLI exposes fixed calm hub extensions list/describe and calm hub ext <id> <command> via the shared Hub client (#3710); extensions cannot replace core commands. ADRs 0012 and 0014 call for Hub-side command input validation across clients. CLI and MCP share manifest schemas and request mapping, but only MCP applies Hub command-schema validation today. The generic REST proxy does not validate CLI input or replies against command schemas."
+      },
+      "extension-command-schema": {
+        "node": "mcp",
+        "text": "Command schemas are trusted operator configuration, not a sandbox for hostile schemas. At registration Hub builds validators offline for a subset of JSON Schema 2020-12: local JSON Pointer references, no manifest schema IDs or anchors, depth up to 64, and client-compatible patterns. Inputs further restrict patterns and formats. An unsupported schema or registration failure skips the command with a warning; missing meta-schema resources suppress all extension tools, not Hub startup. These checks do not guarantee every client can compile every accepted schema."
+      },
+      "extension-command-patterns": {
+        "node": "mcp",
+        "text": "Approved PR #3711 adds RE2J 1.8 and EcmaRegex; #3712 uses them for MCP input pattern and patternProperties checks, not for backend replies. The accepted ECMA-262 subset excludes lookarounds, backreferences and Unicode properties and caps length at 1,000 code points, group depth at 64 and expanded size at 1,000 terms. Linear matching charges UTF-16 text length times expanded size against one 10-million budget per input validation; exhaustion is a tool error. The budget bounds pattern work, not the cost of an entire operator schema."
+      },
+      "extension-command-call": {
+        "node": "mcp",
+        "text": "Hub checks the 1 MiB JSON argument limit and maps arguments before the scope check: matching properties fill encoded path parameters; the rest go to query for GET and DELETE and to JSON otherwise. It refuses arguments that select another route or exceed a 4096-character equivalent REST request line. The proxy checks the MCP caller's scope and read-only policy before input schema validation and rechecks access at dispatch. Dispatch uses the proxy's audit, identity and transport limits."
+      },
+      "extension-command-reply": {
+        "node": "mcp",
+        "text": "The final #3712 approval follows the requested output validation fix. A successful reply with no output schema is text. With a schema, Hub validates backend JSON with Vert.x before returning structured and text output, wrapping non-object schemas and results under result. A malformed or non-matching reply logs a warning and becomes a tool error, not a client protocol failure. Merged code treats an empty reply as {} only for a declared object schema that accepts it; a wrapped schema gets a tool error even if it accepts objects. The empty-reply error says the upstream call succeeded."
+      },
+      "mcp-read-only": {
+        "node": "mcp",
+        "text": "Approved PR #3699 applies Hub's read-only policy to MCP without changing the REST filter. With calm.readonly=true, the tool interceptor returns an MCP tool error before permission checks unless the tool declares only READ or DOMAIN_READ scopes, or requires authentication alone. Mixed read and write scopes and tools with neither annotation are refused; eligible calls still need normal permissions. Approved PR #3721 ships the agreed discovery change: tools/list hides method-backed tools the guard refuses, using the same rule for every caller, not their grants. The filter leaves tools/call alone, so a direct call still gets the read-only error. With calm.readonly=false (the default), this filter hides nothing. Methodless tools are not filtered by this guard; #3712 excludes write routes at extension-tool registration and applies the proxy read-only check at invocation."
+      },
+      "read": {
+        "node": "permissions",
+        "text": "For a namespace read, require a READ-sufficient grant at every level, including the namespace. For write or admin, a sufficient grant at any ancestor or the namespace itself is enough. Write includes read; admin includes both. User, wildcard and resolved group grants can combine under the same rules. A deployment can bypass namespace read checks by enabling public read."
+      },
+      "grants": {
+        "node": "permissions",
+        "text": "Ordinary namespace creation adds wildcard READ at that level. Top-level REST creation requires GLOBAL_ADMIN; child creation requires an existing parent and parent ADMIN or GLOBAL_ADMIN. Named users and groups can receive read, write or admin; the user wildcard cannot receive admin, and GLOBAL accepts only admin. Global admins bypass grant checks. Deleting content requires global admin."
+      },
+      "group-grants": {
+        "node": "permissions",
+        "text": "Approved PR #3682 adds subjectType to namespace and domain grant APIs and to MongoDB and Nitrite storage. Missing subjectType means user; group uses username for the group name and forbids *. The merge leaves indexes unchanged and needs no migration. User lookups exclude group rows, so a matching name alone gives no access. Direct checks try user and wildcard grants first, then call the resolver once with distinct applicable group names if needed. Search and domain filtering and GET /api/calm/user-access/current use the same grant combiner. The current endpoint returns matching group rows as group grants. GitHub registry mode keeps its existing OIDC role behavior."
+      },
+      "group-grants-ui": {
+        "node": "browser",
+        "text": "Approved PR #3683 ships user and group grant management for namespaces and domains via the existing REST APIs. The merged browser sends an explicit subjectType, treats missing types on reads as user, and rejects * as a group name. The existing admin UI gate recognises resolved GLOBAL group admin grants returned by /api/calm/user-access/current. Hub still resolves membership and enforces permissions; the browser only controls which actions it shows."
+      },
+      "group-membership-provider": {
+        "node": "permissions",
+        "text": "Approved PR #3682 adds the source-level CDI contract GroupMembershipResolver.memberGroups for direct membership only. An application-scoped implementation can replace the built-in provider. calm.auth.groups.provider defaults to none, so built-in group grants confer no access by default; ldap opts in. Hub retains authentication and authorization; the resolver only supplies candidate membership. On a resolver exception Hub adds no group grants. Startup rejects unknown providers, invalid LDAP settings and LDAP in native images; LDAP requires the JVM distribution."
+      },
+      "ldap-membership": {
+        "node": "ldap",
+        "text": "Approved PR #3682 keeps Quarkus JNDI disabled and uses UnboundID. Ordered user searches resolve the authenticated username to a DN (unique by default, optionally first match); batched searches check direct membership. TLS verifies the server hostname. Binds may be anonymous, simple over TLS only, or GSSAPI using an operator-maintained Kerberos ticket cache with JVM-wide property effects. StartTLS cannot use pooling. Searches have a server time limit and client timeout abandonment. During an LDAP error or timeout the merged resolver honors unexpired cached positives and denies uncached groups. Despite the PR's 'nothing is cached' wording, a successful fresh DN lookup can be cached before a group search fails; failed group searches cache no membership answers. Cache hits do not extend DN expiry."
+      },
+      "personal-namespace-api": {
+        "node": "server",
+        "text": "Approved PR #3690 accepts ADR 0018 and implements authenticated GET (status) and explicit, idempotent PUT (creation) at /api/calm/me/namespace without a prior namespace grant or first-write provisioning. Hub derives <root>.<segment> from the caller's OIDC preferred_username or proxy-auth Remote-User. It replaces dots, @ and underscores with hyphens and preserves case. GET reports name, exists and owned. Since approved PR #3692, the merged GET reports a claimable namespace as exists=false, owned=false; a clash still reports exists=true, owned=false. PUT returns 201 with Location on creation, 200 if owned or recovered, and 409 on a clash. Both reject unsupported principals with 422 and return 404 when inactive if reached; the existing read-only filter rejects PUT first with 405. Approved PR #3694 adds optional starter provisioning on creation. Archive and move remain out of scope. Document share links are deferred to proposal #3719 and do not grant access today."
+      },
+      "personal-namespace-starter": {
+        "node": "server",
+        "text": "Approved PR #3694 makes Hub, not its clients, responsible for best-effort provisioning of my-architecture version 1.0.0 in a new personal namespace. The merged service runs after the owner grant and calls the same mapping service used by POST /calm directly, not the REST endpoint. It selects the newest release in the bundled schema index. calm.namespaces.personal.starter-architecture defaults true and can be turned off independently of self-service. A missing schema or failed write logs a warning without rolling back the namespace or changing its 201. A 200 for an existing or recovered namespace does not seed, retry or restore the starter. Existing access and deletion rules still apply."
+      },
+      "personal-namespace-grants": {
+        "node": "permissions",
+        "text": "Self-service grants the caller ADMIN directly, without wildcard READ. Ownership means a direct ADMIN grant for that principal, not root ADMIN or GLOBAL_ADMIN. Share with existing grants. Root ADMIN allows descendant WRITE and ADMIN but does not by itself grant READ; public-read mode bypasses privacy and logs a warning. ADR 0018 allows claiming an existing name only if it has no grants and its description names the same principal. GET and PUT use that same criterion; only PUT grants ownership."
+      },
+      "personal-namespace-activation": {
+        "node": "server",
+        "text": "calm.namespaces.personal.enabled defaults false; self-service requires authentication and writable MongoDB or Nitrite. After migrations, Hub tries to create a missing configured root (default users) with wildcard READ, without changing existing grants. An invalid root fails startup; store failures are logged. The merged service checks root existence and a wildcard grant per request, not all ancestor grants for nested roots. ADR 0018 reserves only direct children when the feature is on. In the merge, ordinary REST creation (400, even for GLOBAL_ADMIN) and MCP createNamespace (tool error) reserve them whenever the feature is configured on in a supported mode, even if the root is unusable and self-service returns 404. Deeper descendants use ordinary creation."
+      },
+      "personal-namespace-lifecycle": {
+        "node": "storage",
+        "text": "Namespace and owner-grant writes are not atomic. If the grant fails on a new namespace, Hub attempts deletion and logs rollback failure; a same-principal PUT can recover a grantless namespace left by a race or failed rollback. Disabling self-service preserves namespaces and grants. Existing deletion rules apply: an owner can delete an empty namespace, which removes its grants and permits name reuse."
+      },
+      "personal-namespace-ui": {
+        "node": "browser",
+        "text": "Approved PR #3692 ships browser self-service using authenticated GET and explicit PUT. The browser refreshes status after a PUT conflict and reloads permission-filtered namespace counts when create reports ownership. The approved change narrows the original browse rule: hide an empty personal root only when the caller can see no children. The merge applies this in the browse grid, rail and mobile navigation when the API returns a namespace name. This is a display rule, not an access check."
+      },
+      "personal-namespace-cli": {
+        "node": "cli",
+        "text": "Approved PR #3693 ships calm hub whoami for namespace status and calm hub create my-namespace for explicit, idempotent creation. The merged commands use the shared CalmHubClient and report Hub errors, including 404 when inactive and 409 on a create clash. The browser command manifest marks whoami and hub create unsupported. The PR rejects @me: calm hub push still takes the namespace from the document's $id and does not provision it."
+      },
+      "search-read-scope": {
+        "node": "permissions",
+        "text": "Merged commit 379e346f applies control READ scope to REST and MCP search without changing grants. Both callers pass readable namespaces and domains to the search store. MongoDB and Nitrite filter controls by domain and other results by namespace before each type's result cap; when a filter applies, they omit results with no owner. GitHub registry controls remain namespace-scoped. An empty grant set yields no results in that scope; auth-disabled, no-validator, public-read and global-admin cases retain unfiltered search."
+      },
+      "audit": {
+        "node": "server",
+        "text": "The REST audit filter records successful and unauthorised or forbidden POST, PUT and DELETE requests after routing where it can resolve an audit context. Personal namespace PUT stages a namespace CREATE only on 201, not on a 200 retry or recovery. A superseding decorator PUT records UPDATE for the old ID and CREATE for the new ID from Location. A history DELETE records the requested ID; MCP decorator calls are not audited. PR #3744 audits convention writes as CONVENTION and default mutations as CONVENTION_DEFAULT, identified by type within the namespace without Location. Database audit entries are append-only. No REST endpoint exposes the log."
+      },
+      "extension-audit": {
+        "node": "storage",
+        "text": "PR #3707 adds proxy audit for routes not marked readOnly, including GET; #3712 applies it to MCP extension calls, not built-in MCP tools. Entries identify the extension and route, include context only for the matching namespace or domain scope, and carry the assertion jti when a signed request is dispatched. Scope denial and a passed-through 403 are DENIED; a refusal in the proxy after authorisation but before dispatch is FAILURE. An MCP argument or schema error before dispatch adds no audit entry; a reply-schema error does not change the proxy's upstream outcome. Backend 401 becomes 502 and is UNKNOWN, like other unusable upstream replies where the backend may have acted. MongoDB and Nitrite persist optional route and jti fields; older readers cannot decode READ, EXTENSION, FAILURE or UNKNOWN. Archive or remove affected rows before rollback."
+      },
+      "versions": {
+        "node": "storage",
+        "text": "Both databases use shared helpers to separate headers from versions for architectures, patterns, flows, standards, interfaces, timelines, decision records and conventions. Store semantic versions with dots. Decision revisions stay numeric and their titles are on the headers."
+      },
+      "numeric-version-write": {
+        "node": "server",
+        "text": "PR #3726 documents the existing numeric REST version POST contract for architectures, patterns and flows. Send an envelope with name, description and the CALM document encoded as a JSON string in architectureJson, patternJson or flowJson, respectively. Do not send the bare CALM document to these endpoints."
+      },
+      "controls": {
+        "node": "storage",
+        "text": "Control requirements and configurations now use two such helpers. That closes the deferral for controls only. Decorators still share a namespace document; #3703 adds history within that layout, not the one-document-per-decorator redesign proposed in #3639."
+      },
+      "mongodb-minimum": {
+        "node": "mongo",
+        "text": "Approved PR #3700 raises the minimum supported MongoDB version to 5.0. MongoDB 4.4 rejects dollar-prefixed keys in updates, so it cannot store decorators with $schema. The merge documents the new minimum and tests against mongo:5.0 by default, with calm.it.mongo-image for other versions. It does not change decorator validation, the storage layout or the runtime version checks."
+      },
+      "nitrite-decorator-persistence": {
+        "node": "local",
+        "text": "Approved PR #3480 preserves decorator reads after reopen with Nitrite 5.4.2 and filtered deserialization. Only writable standalone mode allows org.bson.Document for older files; it does not migrate them or allow other BSON types. Read-only images are reseeded and use the default filter. New writes keep dollar-prefixed keys as data, using Nitrite documents and JDK lists without BSON. In #3703 Nitrite refuses empty keys, empty leading or internal dotted segments, and non-whole-number _id values. Other dotted keys still read back nested."
+      },
+      "decorator-writer-trust": {
+        "node": "permissions",
+        "text": "Approved PR #3703 implements operator-defined reservations via calm.decorators.reserved.\"<type>\".writers. No type is reserved by default. REST and MCP use the authenticated principal name, in addition to namespace WRITE; updates check both old and new types, with no global-admin override. Anonymous callers cannot write reserved types. A reservation does not attest to provenance of pre-existing records. Global admins can delete histories without being reserved writers."
+      },
+      "decorator-write-contract": {
+        "node": "server",
+        "text": "DecoratorWriteService shares REST and MCP write rules. The body limit is 1 MiB UTF-8 (REST 413); when present, $schema, unique-id and type must be strings and target, target-type and applies-to arrays of strings. Approved PR #3716 rejects top-level creationDateTime, updateDateTime, supersededDateTime, supersedes and supersededBy on create or update, even if null (REST 400; MCP tool error). Invalid bodies or unsupported store keys give 400, and reserved-writer denial gives 403; MCP reports tool errors. Hub validates exact known $schema IDs offline with Vert.x JSON Schema (2020-12): bundled deployment, Kubernetes and control-evaluation Standards and base decorator definitions from bundled CALM releases. Absent or unknown IDs skip schema validation; bundled schemas with unresolved local references stay unknown with a warning. Mismatches give up to 20 JSON Pointer errors and an omitted count. GitHub storage refuses writes before shared body, reservation or history checks (REST 501 after normal request gates; MCP can reject malformed arguments first). PUT and read-only gates still apply."
+      },
+      "decorator-history": {
+        "node": "storage",
+        "text": "When either type is reserved, an update supersedes the addressed numeric ID, not a matching data key. REST PUT returns 201 with the new ID and Location; MCP reports the new ID. Other updates stay in place (REST 200). Store-managed links sit outside decorator JSON. Lists show current entries only; an old ID remains readable. GET /api/calm/namespaces/{namespace}/decorators/{id}/history and MCP getDecoratorHistory require namespace READ and show the chain for any member, newest first. REST returns id, supersedes, supersededBy, supersededDateTime and decorator for each entry; MCP renders a text summary. Updating a superseded ID conflicts (REST 409). REST DELETE by any member requires global_admin, removes the entire chain, and returns 409 without deleting if the current entry is superseded before removal. MCP has no delete tool. MongoDB changes the links and entry in one guarded document update; Nitrite serializes changes under its store lock. No automatic retention."
+      },
+      "decorator-timestamps": {
+        "node": "storage",
+        "text": "Approved PR #3716 makes Hub the source of decorator times. MongoDB and Nitrite store UTC ISO-8601 strings with milliseconds beside the payload. Creation sets creationDateTime and updateDateTime to the same time. An in-place update sets only updateDateTime. Supersession gives the successor both times and stamps the predecessor's supersededDateTime in the same write without changing its last update time. Hub does not backfill legacy records or invent creation times. REST value lists, single reads and nested history decorators omit absent creation and update times; the ID-only list remains unchanged. REST history emits null for absent supersededDateTime; review suggested unifying these shapes, but that was left for follow-up. MCP list, get and history show available times in text and omit absent ones."
+      },
+      "mongo-decorator-persistence": {
+        "node": "mongo",
+        "text": "MongoDB keeps literal dollar-prefixed keys and rejects NUL in keys. It retains integers through 34 digits; longer integers become doubles and can lose precision. The 16 MB namespace document limit still applies to current entries and history together; writes that exceed it return 413. Nitrite does not have that MongoDB limit."
+      },
+      "decorator-adr-scope": {
+        "node": "server",
+        "text": "ADR 0017 is Accepted and partly built. #3703 and #3716 ship reserved writers, offline bundled schema checks, ID-based append-only history and Hub-set times in DecoratorWriteService for REST and MCP. Both stores still use one document per namespace; the ADR's 16 MB/413 claim applies to MongoDB, not Nitrite. The accepted Hub-only validation reservation uses an internal system flag, never a caller name. That reservation, automatic supersession by type, target and data key, and one document per decorator (#3639) are not built. The split and write seam are prerequisites for validation."
+      },
+      "architecture-validation-proposal": {
+        "node": "server",
+        "text": "ADR 0015 is Accepted and unbuilt. Hub owns binding resolution, policy and severity and calls a side-effect-free internal ArchitectureValidator with pinned sources and resolved documents. Default calm-server needs standards mode, pre-resolved references and per-source results; a validator extension comes later. Record mode runs asynchronously after publish and stores one Hub-owned result per source for the canonical content hash, since enabled PUT can overwrite a version. Binding changes trigger revalidation; removal supersedes results with not-applicable. An error or timeout records not-met with a validator-error finding. Warn and deny come later. GitHub mode is out of scope. This needs ADRs 0016 and 0017 and a validation Standard. Existing decorator schema checks stay offline and do not call calm-server."
+      },
+      "write-seam-proposal": {
+        "node": "storage",
+        "text": "ADR 0016 is Accepted and unbuilt. Producer wrappers observe REST, MCP, mapping and promotion writes without changing store interfaces or relying on transactions. DecoratorWriteService remains the shared policy layer. Version inserts and overwrites persist pending events with content; other writes prepare entries before the delegate write and mark them ready after it. Reconciliation checks the stored event ID or resource absence. The leased relay and sweep run only in writable mode. Thin CloudEvents deliver at least once in per-resource namespace order, with a stable webhook ID but fresh timestamp and signature per attempt. Subscribers use their own least-privilege Hub grants to fetch documents, not caller assertions. GitHub writes remain unsupported; sync events per commit are accepted design, not current behavior."
+      },
+      "implements": {
+        "node": "server",
+        "text": "To find implementations of a pattern, Hub checks each readable architecture’s $schema when queried. Compare the path to that pattern version, ignoring host and normalising version spellings. A missing pattern version gives 404. Do not infer a match from similar shapes."
+      },
+      "node-links": {
+        "node": "browser",
+        "text": "The Hub web app owns diagram element selection. A diagram link uses ?node= in the hash route, not in the query before the hash. As of #3749 it resolves both node and relationship unique IDs. The app removes that parameter without adding a history entry when the user selects another item or closes the details pane. No REST or CALM model change."
+      },
+      "multi-parent-rendering": {
+        "node": "browser",
+        "text": "Approved PR #3576 draws nodes and their descendants in each distinct deployed-in or composed-of container without duplicating CALM nodes. The merge ignores missing, self, cyclic and redundant ancestor parents. The primary drawing keeps the CALM ID and normally the last eligible parent; copies use parent-derived drawing IDs but keep the original CALM identity. Saved positions remain parent-relative and keyed by drawing ID. A new child in a dimensioned saved layout goes below its siblings; removing a redundant ancestor can leave a legacy position relative to the old parent. Edges prefer containment; when both ends have copies they match by shared containers, or link the primary drawings if no match exists. Above 1,000 extra drawings or extra edges the renderer uses one drawing per node; Hub shows a notice except in Compare. CALM Lab keeps a separate port for potentially invalid live documents, with no runtime dependency on Hub UI. Its cycle handling can select a different primary parent. No CALM schema, REST or storage format change."
+      },
+      "presentation-links": {
+        "node": "browser",
+        "text": "PR #3415 adds a browser-only presentation preference shared by diagrams and JSON views. A diagram link sets it with present=1 or present=0. The merged code checks the hash-route query first and falls back to the query before the hash. Session storage keeps the preference across diagram tabs; if storage is unavailable, it stays in memory only. No REST or CALM model change."
+      },
+      "saved-layout-sizing": {
+        "node": "browser",
+        "text": "Approved PR #3647 keeps diagram text scale in browser local storage, separate from zoom, presentation mode and shared layouts. Approved PR #3665 moves the Hub renderer to @xyflow/react 12. The merge restores positions and saved container sizes but does not apply stored dimensions to cards, including zero sizes from Canvas. Cards size to the current view and can extend past a saved container until the next drag. New children in saved layouts use stored sibling dimensions if the sibling has no current size. On drag end at non-default scale or in presentation mode, the app drops both explicit and measured card dimensions and refits containers to standard card dimensions for local scratch and shared-default saves. Normal-size, non-presentation saves can still retain measured sizes. The layout format, REST API and CALM schema are unchanged."
+      },
+      "diagram-image-export": {
+        "node": "browser",
+        "text": "Approved PR #3652 adds SVG and PNG downloads for desktop architecture and pattern diagrams, including the current flow step, but not Compare or mobile. The merged UI captures the whole rendered diagram, including visible overlays, edge labels and decision callouts, on the current theme background. It generates the file in the browser with html-to-image 1.11.13, independently of the VS Code extension, and scales PNGs down to fit canvas limits. No Hub export endpoint, storage or CALM schema change."
+      },
+      "blueprint-resolution": {
+        "node": "server",
+        "text": "PR #3429 records that the Agentic SDLC Blueprint resolves its document IDs through its own URL map, not Hub. The merged MongoDB and Nitrite seed scripts no longer provision finos.agentic-sdlc; this does not delete existing data or remove name-based lookup. The SDLC Common Controls domain and Standard remain seeded."
+      },
+      "schema-releases": {
+        "node": "schemas",
+        "text": "Approved PR #3437 adds CALM 1.3 without removing earlier final releases. The merged build pins npm 1.3.0 and adds Hub’s classpath version and file indexes. These packages do not supply decorator standards."
+      },
+      "schema-seeding": {
+        "node": "server",
+        "text": "Approved PR #3496 makes the MongoDB and Nitrite seeders, including both read-only image builds, load only final meta-schema releases 1.0–1.3 from npm without the repository calm/ directory. CALM_SCHEMA_BASE_PATH and Nitrite -s/--schema-path are removed; CALM_RELEASE_SCHEMA_PATH and Nitrite -r/--release-schema-path remain. Approved PR #3510 moves the MongoDB placeholders off 2024 draft references to 1.3 without changing IDs or counters. Approved PR #3513 moves the remaining draft pattern references in both seeders to published CALM 1.3 URLs. The merged patterns use generic interface references with explicit field constraints. These seed changes do not migrate existing data or confirm public redeployment; the previous public image still had the 2025-03 and 2026-03 drafts. TraderX and AI governance v2 architecture seeds and AI governance control requirements declare 1.3. The TraderX Add or Update Account seed flow (1.2) still fails validation against its declared release."
+      },
+      "seed-validation": {
+        "node": "server",
+        "text": "Approved PR #3559 fixes the CALM shape of 16 AI governance seed requirements and the mcp-api-pipeline seed in both backends. Requirements use control-id and description; the architecture uses a controls object keyed by control ID with versioned Hub requirement-url values. Nitrite rewrites the URLs to use the IDs assigned by the API. The merged shared test checks released-schema control requirements and parseable embedded non-pattern seed documents against their declared schemas. It does not validate generated seed output or resolve requirement URLs. Hub still does not validate at seed time; the fix does not migrate existing data."
+      },
+      "kubernetes-manifests": {
+        "node": "server",
+        "text": "Approved PR #3510 retires the repository's legacy Kubernetes deployment bundle. The merge deletes the Hub and MongoDB manifests and the inline draft-seed ConfigMap without shipping a replacement. An operator-provided ConfigMap using the current MongoDB seed script must also mount the final schema files. This does not change the MongoDB backend or Kubernetes decorator standard."
+      },
+      "native-schema-reads": {
+        "node": "local",
+        "text": "Approved PR #3508 restores the existing read-only native schema API. The merged native configuration initializes Nitrite MVStore VersionUsage at runtime and registers Boolean, BigDecimal and BigInteger to read seeded meta-schemas. Read-only smoke checks cover the /calm/schemas index and a schema file; release keys containing a slash still require URL encoding in individual schema routes. The storage layout and deserialization filter are unchanged."
+      },
+      "timeline-mapping": {
+        "node": "server",
+        "text": "Approved PR #3631 adds timelines to the /calm name-based API without replacing numeric IDs. Mapped writes require a non-blank top-level title and use the existing $id contract. Both APIs use the same timeline store. Numeric lists include custom IDs where mapped, numeric reads accept snapshots, and whole-timeline deletion attempts mapping cleanup. MongoDB and writable Nitrite support mapped writes; GitHub supports mapped reads by commit hash and rejects writes. Shared client, CLI and workspace support remain follow-ups in #3608."
+      },
+      "timeline-version-lifecycle": {
+        "node": "storage",
+        "text": "Mapped POST can overwrite a timeline snapshot but not a release. Publishing by name writes the release before attempting to delete the matching snapshot; failed cleanup or publishing by numeric ID can leave the snapshot. Numeric version writes still accept releases only. Despite the documentation's general immutability statement, the merged code permits in-place release updates through mapped and numeric PUT when PUT is enabled on a writable backend."
+      },
+      "timeline-schema": {
+        "node": "server",
+        "text": "Approved PR #3440 makes generated architecture timelines name CALM 1.3. Approved PR #3631 keeps matching stored timelines unchanged and ahead of the generated fallback. The merged resolver checks moments for a numeric architecture path or a mapped architecture path for that namespace. As required in review, it checks each timeline's latest release, or its newest snapshot only if it has no release."
+      },
+      "decorator-schema": {
+        "node": "browser",
+        "text": "Approved PR #3440 aligns the Hub visualizer contract with CALM: the merged Decorator type makes schema optional, reflecting that $schema can be absent. This does not change the REST API or storage."
+      },
+      "architecture-decorator-view": {
+        "node": "browser",
+        "text": "The compiled-in diagram tab registry from #3702 is not a public extension API. Approved PR #3705 replaces the dedicated Deployments tab and panel with a decorator view. Legacy ?tab=deployments links resolve to ?tab=decorators&type=deployment. The architecture-only Decorators tab filters the shared version list by exact type and $schema in the URL; overlay links preselect the view's match fields. Element details show all matching entries by applies-to, including containment relationships drawn as the selected container, not just entries counted by badges. The generic card renderer stays independent of Hub code but is not yet shared with VS Code. It displays timestamps when Hub returns them, but omits them from write-format JSON. It does not write decorators."
+      },
+      "architecture-decorator-refresh": {
+        "node": "browser",
+        "text": "Approved PR #3705 removes the drawer's separate control-evaluation poll and deployment fetch fallback. useArchitectureDecorators is the sole poll; it shares one all-type list for the loaded architecture version across diagram overlays, Decorators and element details. It polls while needed and the browser tab is visible, every 5 s with 30 s backoff after three failures. It keeps the last successful list on failure and distinguishes an unmapped slug from a failed request. No REST or storage change."
+      },
+      "architecture-decorator-overlays": {
+        "node": "browser",
+        "text": "Approved PR #3705 ships one Hub-owned overlay engine. Views match exact type or schema (both if specified). Approved PR #3709 extends the closed hubApi 0 overlay contract: status and map are required, default is now optional, hide lists string statuses and key and time are optional JSON Pointers, like label and status. The engine maps status to error, warn, info or ok (worst first). With time it selects the newest eligible entry per applies-to element and key before folding containment relationships into their containers and deduplicating entries. An explicitly hidden status can suppress an older result. Deployments select by start-time with no key; unmapped string statuses default to info. Overlays apply to loaded architectures, not dropped files or patterns."
+      },
+      "architecture-decorator-view-discovery": {
+        "node": "browser",
+        "text": "Approved PR #3709 makes the browser use enabled decorator-views from the same registry request as Tier 1 slots. A successful response is authoritative, even if it contains no views. On failure the merged UI uses both bundled built-ins, even if an operator disabled one on the server; it replaces them with registry views when a retry succeeds. A test keeps the fallback definitions aligned with the classpath manifests. In #3714 the browser derives each view's source ID, display name and built-in status from its declaring extension; the bundled fallback supplies the same source identity. The source is not a manifest field. View definitions do not grant decorator access or run extension code; stored results still come from the existing permission-checked decorator API."
+      },
+      "architecture-decorator-overlay-visibility": {
+        "node": "browser",
+        "text": "Approved PR #3714 scopes overlay identity and visibility to the pair of extension ID and view ID. Hub still rejects duplicate view IDs across enabled extensions. When a disabled extension's view ID is reused by another extension, its choice does not transfer. The merged UI stores explicit choices in browser localStorage across diagrams, not in Hub. Without a choice, all built-in overlay views and the first three other overlay views are on, based on registry order rather than which views draw on the diagram. The legend groups drawn views by extension and its group toggle affects only those views. Visibility does not change the shared decorator feed or access."
+      },
+      "pattern-interface-types": {
+        "node": "browser",
+        "text": "Approved PR #3513 aligns the pattern visualizer with CALM 1.3. The merged parser keeps interface IDs but omits type for generic interface-type and interface-definition references. It still derives type from specific reference names and does not infer it from field constraints."
+      },
+      "node-style-metadata": {
+        "node": "browser",
+        "text": "Approved PR #3587 adopts the key agreed in #3184 without compatibility reads, as specified in #3550. Canvas appearance editing and SVG import write background and text overrides under node metadata.standard-node-style. The merged Canvas and Hub visualizer read only that key; nodes with only fidelity-style or building-block-style use default colours. This is a shared document convention, not a CALM schema, REST or storage change."
+      },
+      "decorator-standards": {
+        "node": "server",
+        "text": "Approved PR #3435 replaces the draft seed with local copies of the calm-schema 1.0 deployment, Kubernetes and control evaluation standards. The merged Nitrite seeder loads them offline into finos.calm for standalone and read-only builds. It uses the numeric API because the name-based API requires a Hub $id and its seeder reads only top-level namespace JSON files. Deployment seeds first to retain standard ID 1 on a fresh seed; conflicts are skipped, not migrated. PR #3726 documents the existing boundary: finos.calm is for Standards released by calm-schema only. The sdlc-control-requirement Standard stays with its catalog in finos.sdlc-common-controls and uses the name-based seed. As of #3496, calm-schema publishes the canonical standards at calm.finos.org. Hub still uses local copies; long-term seed supply is open (#3434)."
+      },
+      "deployment-decorator": {
+        "node": "server",
+        "text": "Deployment 1.0 targets architectures only. The merged MongoDB initializer references its released $schema in the deployment seed, drops the pattern-targeted seed and removes the observability $schema because no such standard exists. This does not migrate existing decorators or change Hub’s decorator API or storage."
+      },
+      "public-document-id": {
+        "node": "server",
+        "text": "Approved PR #3461 moves the public default into both read-only runtime images, so it does not depend on applying the EC2 Compose update from #3450. Both images set CALM_HUB_BASE_URL=https://hub.calm.finos.org, even when run locally. Operators can override it at runtime, including through .env with the current EC2 Compose file. Hub generates name-based document $id values from calm.hub.base-url at serve time; domain-control documents keep their stored $id. The unconfigured application still falls back to http://localhost:8080. The seed stage and MongoDB images are unchanged. CLI pull validation does not compare the $id base URL."
+      },
+      "control-evaluation-display": {
+        "node": "browser",
+        "text": "Approved PR #3451 makes the browser display recorded evaluations, not run controls or enforce decisions. The built-in view uses the shared overlay engine and all-type version feed from #3705; #3709 registers it without changing evaluation semantics. It selects by evaluated-at per source element and control unique ID. Met maps to ok, not-met maps to error and takes precedence, and a newest not-applicable result hides older results for that element and control. In #3714 the decision callouts, evaluation hover details and Evaluations panel require both the control-evaluation view ID and a built-in source. An operator view that reuses the ID does not take over these displays. The panel still lists all matching evaluations from the feed, independent of badge visibility."
+      },
+      "canvas-hub-integration": {
+        "node": "canvas",
+        "text": "Approved PR #3376 connects Canvas to Hub without making Hub mandatory for local authoring. The extension discovers whether Hub requires OIDC, delegates sign-in to Hub through the browser, and accepts the token on a nonce-checked loopback callback. VS Code SecretStorage keys bearer tokens by Hub URL. A saved token rejected with 401 or 403 triggers sign-in again; an outage does not. Disconnect clears the active credentials and the saved global Hub URL in the merge (#3494). Namespace selection filters the palette, not access; empty means all available namespaces."
+      },
+      "canvas-hub-cache": {
+        "node": "canvas",
+        "text": "On connection, Canvas loads the palette from ~/.calm/cache first and then checks the Hub for changes. Palette and resolved Standard controls are stored by Hub URL hash, not by user. A clean refresh clears that Hub's cache. The per-version controls cache skips mutable -SNAPSHOT versions; the palette cache is separate."
+      },
+      "standards-contract": {
+        "node": "repos",
+        "text": "Office Hours #3052 agreed that reusable node definitions use CALM Standards (JSON Schemas), not a separate resource type. Approval of #3376 made a temporary OSFF NY exception, not a new format: GitHub registry uses standard-nodes/ instead of building-blocks/, and Canvas reads nodes[0] from one-node architectures served as Standards instead of instantiating schema defaults. Approved docs-only PR #3726 confirms that a Standard is a JSON Schema that extends CALM. The merged registry still lists standalone Markdown under standards/ and standard-nodes/ as Standards. A local HEAD read can prefer a JSON Standard's Markdown sibling; a pinned remote SHA fetch reads the registered path. This Markdown behavior is a bug (#3321), not a supported format; do not extend or style it as a Standard. ADR Markdown is separate. Native JSON Schema consumption and Standards only from standards/, with no alias or Markdown Standards (#3228), remain the agreed direction, not a merged cleanup."
+      },
+      "canvas-resource-identity": {
+        "node": "canvas",
+        "text": "Canvas reads Standard and Pattern versions by numeric resource ID. A numeric fallback lets a Standard appear in the palette and be dropped, but only a named Standard with a version gets a persisted namespace:standards:name@version definition-id. The merged drop handler still requests resolution for all Hub-sourced nodes, including those without a reference. Canvas copies controls to the dropped node and resolves requirement schemas for enrichment, pinning previously unversioned Hub requirement references when a version can be resolved."
+      }
+    }
+  },
+  "nodes": [
+    {
+      "unique-id": "browser",
+      "node-type": "webclient",
+      "name": "Hub web app",
+      "description": "The Hub web app renders extension data and actions without loading extension code. Its Diagram tab offers CALM, JSON and applicable registry-provided lenses. The web app draws extension graphs with validated notation. The CALM diagram can draw one node in several containers; saved positions identify drawings, not separate CALM nodes, and use an internal Hub format outside the CALM specification."
+    },
+    {
+      "unique-id": "cli",
+      "node-type": "system",
+      "name": "CALM CLI",
+      "description": "The CLI discovers and explicitly creates the authenticated caller's personal namespace. Hub determines the name and ownership."
+    },
+    {
+      "unique-id": "canvas",
+      "node-type": "system",
+      "name": "CALM Canvas for VS Code",
+      "description": "The editor supports VS Code 1.88 and later in the 1.x line. It authors local models and can add remote assets from a configured Hub."
+    },
+    {
+      "unique-id": "server",
+      "node-type": "service",
+      "name": "Hub",
+      "description": "Hub runs on Quarkus. Its Java build targets 21 and the project needs Node 26.0.0 or newer. Hub validates extension manifests, lens notations and signing configuration at startup. It serves an authenticated registry, schemas and notations, and a public JWKS. It proxies declared routes with signed caller assertions by default and can supply caller-scoped Hub data. It rejects extension assertions as Hub API credentials."
+    },
+    {
+      "unique-id": "extension-backends",
+      "node-type": "service",
+      "name": "Extension backends",
+      "description": "Optional operator-configured HTTP services outside Hub's process and access control, including the stateless C4 and EA Layers lenses. Signed services verify Hub's request-bound assertions and enforce visibility for their own data and results. The two lenses also support explicit open operation."
+    },
+    {
+      "unique-id": "mcp",
+      "node-type": "service",
+      "name": "MCP tools",
+      "description": "The experimental POST /mcp endpoint on Vert.x is off unless the operator enables it. It serves built-in tools and registers eligible extension commands as tools at startup."
+    },
+    {
+      "unique-id": "permissions",
+      "node-type": "service",
+      "name": "Permissions",
+      "description": "Permissions distinguish hierarchical namespaces from flat control domains and combine direct, wildcard and resolved group grants for the authenticated caller."
+    },
+    {
+      "unique-id": "ldap",
+      "node-type": "system",
+      "name": "LDAP directory",
+      "description": "Optional external source of direct group membership for JVM Hub deployments. It does not authenticate Hub callers or decide Hub permissions."
+    },
+    {
+      "unique-id": "storage",
+      "node-type": "service",
+      "name": "Store interfaces",
+      "description": "Store interfaces let Hub choose a backend at runtime."
+    },
+    {
+      "unique-id": "mongo",
+      "node-type": "database",
+      "name": "MongoDB",
+      "description": "MongoDB 5.0 or later is the default storage backend."
+    },
+    {
+      "unique-id": "local",
+      "node-type": "database",
+      "name": "Nitrite",
+      "description": "Standalone uses embedded Nitrite MVStore files with filtered deserialization. The read-only distribution opens a pre-seeded file without writes."
+    },
+    {
+      "unique-id": "repos",
+      "node-type": "database",
+      "name": "GitHub registry",
+      "description": "The GitHub registry rebuilds from clones on sync. Each namespace maps to a repository and branch. Versions are commit hashes, never latest. The merged registry lists standards/ and, temporarily, standard-nodes/ as Standards."
+    },
+    {
+      "unique-id": "schemas",
+      "node-type": "system",
+      "name": "Schema packages",
+      "description": "The npm packages supply releases 1.0, 1.1, 1.2 and 1.3."
+    },
+    {
+      "unique-id": "standard-releases",
+      "node-type": "system",
+      "name": "calm-schema standard releases",
+      "description": "calm-schema owns standards, including decorator standards and the forthcoming C4 mapping standard. These are versioned separately from CALM meta-schema releases."
+    }
+  ],
+  "relationships": [
+    {
+      "unique-id": "browser-to-server",
+      "description": "The web app uses Hub’s REST API for grants, current user access, and personal namespace status and creation at /api/calm/me/namespace. It discovers Tier 1 contributions, diagram lenses and route-free decorator views via the authenticated registry at GET /api/calm/extensions. It reads lens notations and optional extension logo variants from Hub and calls contribution routes only through Hub's authenticated REST proxy, not external backends. Separately, one shared poll reads all decorator types for the exact architecture version, resolving a slug to its numeric ID through the mappings API and using a hyphenated version in the target path. The namespace page reads GET /api/calm/convention-types, then lists local conventions and reads the resolved namespace default for each type. Hub retains access checks and default resolution.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "browser"
+          },
+          "destination": {
+            "node": "server"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "cli-to-server",
+      "description": "The CLI uses the shared Hub client for authenticated GET and PUT at /api/calm/me/namespace and for convention listing, version reads and writes, and namespace default lookup and assignment. It discovers extensions through the registry and dispatches commands through the REST proxy. Hub retains identity and permission checks.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "cli"
+          },
+          "destination": {
+            "node": "server"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "canvas-to-server",
+      "description": "Canvas uses the existing Hub auth and read APIs. It combines workspace assets with Hub namespace Standards and Patterns and resolves control requirements through the domain APIs. Hub remains responsible for access checks.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "canvas"
+          },
+          "destination": {
+            "node": "server"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "server-to-permissions",
+      "description": "Hub checks resource permissions on REST requests and on extension route scopes for both REST and MCP, and resolves the caller's readable scopes for global search.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "server"
+          },
+          "destination": {
+            "node": "permissions"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "server-to-extension-backends",
+      "description": "Hub sends bounded HTTP requests to configured origins with a signed X-Calm-Hub-Identity assertion by default, never caller credentials. Eligible GET/readOnly-only extensions can opt out of signing. A declared hubData route receives Hub's caller-scoped document and related data instead of the caller body; lens services return graph data.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "server"
+          },
+          "destination": {
+            "node": "extension-backends"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "extension-backends-to-server",
+      "description": "Signed backends can fetch Hub's public JWKS or use configured public keys. Any backend call to protected Hub APIs requires separate service-account credentials; hubData lens services need no protected callback.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "extension-backends"
+          },
+          "destination": {
+            "node": "server"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "server-to-storage",
+      "description": "Hub reads and writes through the stores. REST decorator writes pass through DecoratorWriteService. ConventionService validates convention writes and resolves namespace defaults through ConventionStore. The extension proxy uses the resource and mapping stores and ConventionService to build caller-scoped hubData.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "server"
+          },
+          "destination": {
+            "node": "storage"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "mcp-to-server",
+      "description": "MCP registers tools from Hub's extension registry and dispatches commands with the authenticated MCP caller through the shared extension proxy service, not through REST filters or directly to external backends.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "mcp"
+          },
+          "destination": {
+            "node": "server"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "mcp-to-storage",
+      "description": "The tools also use the stores. MCP bypasses REST filters and enforces read-only mode at tool invocation. Decorator creates and updates use the same DecoratorWriteService as REST. Convention tools read through the shared ConventionService. The search tool resolves the caller's readable scopes directly, and createNamespace applies the same direct-child reservation as REST.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "mcp"
+          },
+          "destination": {
+            "node": "storage"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "permissions-to-storage",
+      "description": "Permissions read user and wildcard grants separately from candidate group grants in MongoDB and Nitrite.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "permissions"
+          },
+          "destination": {
+            "node": "storage"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "permissions-to-ldap",
+      "description": "Only the optional LDAP provider queries the configured directory for the caller's DN and membership in groups with Hub grants. Hub keeps grants and applies its own permission rules.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "permissions"
+          },
+          "destination": {
+            "node": "ldap"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "storage-to-mongo",
+      "description": "In the default mode the stores require external MongoDB 5.0 or later.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "storage"
+          },
+          "destination": {
+            "node": "mongo"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "storage-to-local",
+      "description": "The same store interfaces work without a database server.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "storage"
+          },
+          "destination": {
+            "node": "local"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "storage-to-repos",
+      "description": "GitHub mode reads the registry without a database. It serves typed convention JSON files with a default.json at HEAD for each configured default. Decorators have no registry representation: lists are empty and individual and history reads are not found. Unsupported REST writes return 501 when reached.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "storage"
+          },
+          "destination": {
+            "node": "repos"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "server-to-schemas",
+      "description": "Hub bundles and serves final schemas through hand-maintained classpath indexes. The MongoDB and Nitrite seeders use the same npm releases and no repository drafts. Freshly seeded patterns and generated architecture timelines name CALM 1.3. Personal namespace starters select the latest final release from the bundled versions.txt index.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "server"
+          },
+          "destination": {
+            "node": "schemas"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "server-to-standard-releases",
+      "description": "Hub uses local copies of tagged decorator Standards for offline seeds and bundles them for offline write validation alongside the CALM base decorator definitions. Convention validation bundles a temporary copy of the proposed C4 mapping schema until its calm-schema release. Hub does not fetch these canonical schema URLs at runtime.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "server"
+          },
+          "destination": {
+            "node": "standard-releases"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "browser-to-standard-releases",
+      "description": "The built-in overlay views from the registry or its browser fallback interpret fields from the control evaluation and deployment Standards. They match by decorator type and do not fetch the Standards or require Hub to seed them.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "browser"
+          },
+          "destination": {
+            "node": "standard-releases"
+          }
+        }
+      }
+    }
+  ]
+}

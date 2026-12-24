@@ -1,0 +1,383 @@
+# Hub before the next release
+
+22 October 2026, before the first integration. Source: 8394ce9158b94e87e80d9cdd61924dd6da892237.
+
+Hub runs on Quarkus. Its Java build targets 21 and the project needs Node 26.0.0 or newer. The Hub web app shows diagrams. Saved node positions use an internal Hub format, outside the CALM specification. The web app uses Hub’s REST API. Hub checks resource permissions on REST requests. The REST audit filter records successful and unauthorised or forbidden POST, PUT and DELETE requests after routing. Database audit entries are append-only. No REST endpoint exposes the log.
+
+The MCP tools are experimental. Their HTTP endpoint is POST /mcp, off unless the operator enables it. The tools also use the stores. MCP requests do not pass through the REST filters.
+
+Permissions distinguish namespaces from flat control domains. The usual deployment requires authentication. The permission checker uses stored grants. For a namespace read, check every level including the namespace. A write or admin grant at any ancestor or the namespace itself covers that action. Write includes read. Admin includes both. A deployment can bypass namespace read checks by enabling public read.
+
+Ordinary namespace creation gives everyone read access there. A named user or the wildcard can receive read or write, but only a named user can be an admin. Global admins bypass the checks. Deleting content requires global admin.
+
+Hub reads and writes through the stores. Store interfaces let Hub choose a backend at runtime. MongoDB is the default. In that mode the stores need an external database. Standalone uses an embedded Nitrite database. The read-only distribution opens a preloaded one without writes. The same store interfaces work without a database server.
+
+The GitHub registry rebuilds from clones on sync. Each namespace maps to a repository and branch. Versions are commit hashes, never latest. It treats standards/ and building-blocks/ as standards. GitHub mode reads the registry without a database. Unsupported writes return 501.
+
+Both databases now use shared helpers to separate headers from versions for architectures, patterns, flows, standards, interfaces, timelines and decision records. Store semantic versions with dots. Decision revisions stay numeric and their titles are on the headers. Control requirements and configurations now use two such helpers. That closes the deferral for controls only. Decorators still share a namespace document and updates overwrite in place. The team agreed to defer the redesign of decorator storage.
+
+The npm packages supply releases 1.0, 1.1 and 1.2. The Hub build bundles the released schemas with a hand-maintained file index. Generated architecture timelines refer to CALM 1.2. To find implementations of a pattern, Hub checks each readable architecture’s $schema when queried. Compare the path to that pattern version, ignoring host and normalising version spellings. A missing pattern version gives 404. Do not infer a match from similar shapes.
+
+## Correction, 24 October 2026
+
+Source: b142fd9e2ce0cea01fbc4ea142d892364c96e09f (PR #3437, approved by markscott-ms). The npm packages now supply releases 1.0, 1.1, 1.2 and 1.3. The Hub build bundles 1.3 as well, through `versions.txt` and `1.3/files.txt`, and Hub serves the 1.3 schema. The statement above about releases 1.0 to 1.2 applies only before this change. The other constraints above are unchanged.
+
+## Team note, 24 October 2026
+
+Source: 8641908bc71d33a56168bf1e622c6b2d04d7519c (PR #3435, approved by markscott-ms, part of step 5 of #3240).
+
+- CALM Hub seeds the released decorator standards in `finos.calm`: `deployment/` (deployment and Kubernetes, tag `standard-deployment-v1.0`) and `control-evaluation/` (tag `standard-control-evaluation-v1.0`). The files are byte-identical to their tags. This supersedes the seed that read `calm/draft/2026-03`.
+- `create_standards` seeds each subdirectory through the numeric API. `deployment/` is first, so the deployment standard keeps id 1. The name-based seed does not read subdirectories.
+- Seed decorators name the released standards. `finos-pattern-1-deployment` is removed. The observability decorator has no `$schema`.
+- The standard `$id` URLs return 404 until calm-schema publishes `standards/*`. The calm-schema credentials cannot write there (P1).
+- The copies in `mongo/standards/` are a temporary manual exception. How CALM Hub gets standards later is open in #3434. That proposal has no approval, so it does not authorise a change.
+- Read-only images copy all of `mongo/standards/`.
+
+## Correction, 24 October 2026 (timelines)
+
+Source: b19d99b0fe97af4ab57a205d36be02a3f9a15519 (PR #3440, approved by markscott-ms). Generated architecture timelines refer to CALM 1.3. The statement above that they refer to CALM 1.2 applies only before this change. A Hub test requires `TIMELINE_SCHEMA` to name the last release in `versions.txt`. In the Hub UI, a decorator's `schema` is optional. The other constraints above are unchanged.
+
+## Team note, 25 October 2026
+
+Source: 4dabad5e9242f09a419bf0ad8f6aae54ab5bbef2 (PR #3468, approved by markscott-ms, partial step 6 of #3240).
+
+- Hub no longer seeds or serves the release candidates `1.0-rc1` and `1.0-rc2`, or the draft `2025-03`. `/calm/schemas` lists releases 1.0 to 1.3 and draft `2026-03`. A document that declares a removed schema does not resolve in Hub.
+- Step 6 is partial. Draft `2026-03` stays until #3464 merges. calm.finos.org still serves the removed schemas until a later step.
+- The other constraints above are unchanged.
+
+## Team note, 25 October 2026 (served `$id`)
+
+Source: f241413b9b8c8d55ad3e5fa2388d5cb47eb17c77 (PR #3461, approved by markscott-ms, fixes #3445).
+
+- The read-only images set `CALM_HUB_BASE_URL=https://hub.calm.finos.org`. They serve the `$id` of each name-based document under that base. An operator can set another base with `-e CALM_HUB_BASE_URL=<url>` when they run the image.
+- Other images keep the default `http://localhost:8080`. The EC2 compose file sets the same base, but it takes effect only when someone runs `docker compose up -d` on the host. The image setting is the control.
+- The other constraints above are unchanged.
+
+## Correction, 26 October 2026
+
+Source: 4f26674bb71eebd1bc2d055e3930694a296d35cc (merge of PR #3376, reviewed by markscott-ms and rocketstack-matt).
+
+- GitHub mode treats `standard-nodes/`, not `building-blocks/`, as Standards. Files in `building-blocks/` are no longer read as Standards. The statement above that GitHub mode treats `standards/` and `building-blocks/` as Standards applies only before this change.
+- GitHub mode still serves `.md` files as Standards. Removing that and the `standard-nodes/` alias is open in #3228. That proposal is not approved as a decision here, so the alias and the `.md` Standards stay until a later change.
+- The other constraints above are unchanged.
+
+## Team note, 26 October 2026
+
+Source: 732edbf02e193618bf0c22d95db2c016f255c1bd (PR #3496, approved by markscott-ms, step 6 of #3240).
+
+- Hub no longer loads or serves draft `2026-03`. `/calm/schemas` lists releases 1.0 to 1.3 only. A document that declares a removed schema does not resolve in Hub. This supersedes the 25 October note that listed draft `2026-03`.
+- The Mongo and Nitrite seeds and the read-only image builds no longer read `calm/`. `CALM_SCHEMA_BASE_PATH` is removed. The released schemas come only from `target/calm-schemas/release`.
+- `init-nitrite.sh` no longer accepts `-s, --schema-path`. A caller that passes it gets "Unknown option".
+- The standard `$id` URLs are live. calm-schema published `standards/*` on 26 October 2026 (status of #3240). The 24 October note that they return 404 is out of date.
+- Known gap, not changed here: #3495 is open. Some seed documents and one Cypress fixture still name the removed 2024-04 and 2024-10 drafts, so they do not validate.
+- The other constraints above are unchanged.
+
+## Correction, 26 October 2026 (seed drafts)
+
+Source: ed5b066203b39b816c3cb723470039c945724b89 (merge of PR #3510, approved by markscott-ms, closes #3495).
+
+- The known gap above is closed for the files in #3495. `init-mongo.js` and the Cypress fixture `update-account-flow.json` no longer name the 2024-04 or 2024-10 drafts. The placeholder flows and architecture declare CALM 1.3.
+- The traderx seed flow "Add or Update Account" still declares 1.2 with control keys that 1.2 does not accept. This merge does not change it (see #3469).
+- `calm-hub/k8s/` is removed. Nothing in the repository refers to it. A replacement ConfigMap must come from the current `init-mongo.js` and mount the released schemas, because the script reads them from files.
+- The other constraints above are unchanged.
+
+## Team note, 9 November 2026
+
+Source: ae174251590fbef79a4a99689f2c76a21605f553 (merge of PR #3631, approved by markscott-ms, PR 1 of #3608).
+
+- `timelines` is a namespace resource type on the name-based API, `/calm/namespaces/{namespace}/timelines/{name}/versions/{version}`. A timeline needs a top-level `title`. The numeric-ID timeline endpoints still work.
+- The name-based API accepts `-SNAPSHOT` timeline versions. Numeric-ID writes still refuse them, and numeric-ID reads accept them.
+- Publishing a timeline release deletes its matching snapshot.
+- Deleting a numeric-ID timeline also deletes its name mapping.
+- Architecture timeline lookup matches a stored timeline that references the architecture by numeric or mapped URL. It reads each timeline's latest release, so a snapshot does not hide a release. It reads a snapshot only when no release exists.
+- Timeline writes are unsupported in GitHub mode.
+- The other constraints above are unchanged.
+
+## Team note, 13 November 2026
+
+Source: 684eff8af154c2a33cc52b9821c1c7b1b7f30192 (merge of PR #3690, approved by rocketstack-matt, part of #3075. It makes ADR 0018 Accepted.)
+
+- Personal namespaces are off by default (`calm.namespaces.personal.enabled`). `PUT /api/calm/me/namespace` creates `users.<segment>`, with `.`, `@` and `_` changed to `-`.
+- The feature is off when auth is off, when Hub is read-only, in GitHub mode, or when the root `users` is missing or has no `*` read grant. Hub checks this on each request.
+- The owner has an `admin` grant on the namespace itself. ADMIN on the root and GLOBAL_ADMIN do not count. Personal namespaces get no `*` read grant. This is an exception to ordinary namespace creation.
+- Direct children of the root are reserved. `POST /api/calm/namespaces` and the MCP `createNamespace` tool reject them, for global admins too. An owner can create deeper namespaces.
+- Creation makes two store calls and is not atomic. If the owner grant fails, Hub deletes the new namespace. A namespace with no grants can be claimed only by the principal named in its description.
+- Deleting an empty personal namespace removes its grants, so another principal with the same segment can then create it.
+- `calm.auth.allow-public-read=true` makes personal namespaces readable by all users. This is the existing public-read bypass.
+- Difference, not resolved: a suggestion in a review approved by rocketstack-matt, to report a claimable namespace as not created, is not in the merged code. `GET` still returns `exists: true, owned: false` for it. No decision is recorded.
+- Difference, not resolved: the PR says a `PUT` that creates nothing stages no audit entry. The 24 October note says the REST audit filter records successful PUT requests.
+- Not decided or not built: the Hub UI card, the CLI, share links, and the starter architecture (#3689, a proposal without approval).
+
+## Correction, 13 November 2026 (claimable personal namespace)
+
+Source: f5898a249c8a0b056a25ba511c8974a4a65684da (merge of PR #3692, approved by rocketstack-matt, first parent 0dd8d9c6f6edc3ad31f44baa4b6f8c83a9be9901).
+
+- `GET /api/calm/me/namespace` now returns `exists: false`, `owned: false` for a namespace that has no grants and that the caller's own create left unclaimed. A `PUT` claims it. This resolves the difference in the 13 November note above. `exists: true, owned: false` now applies only to a namespace that another principal owns.
+- The Hub UI card for personal namespaces is built in the same PR. It does not change a contract.
+- The other constraints above are unchanged, including the open difference on PUT audit entries.
+
+## Team note, 13 November 2026 (read-only MCP writes)
+
+Source: cc61052d9e89b2d10a06cc505b70e29f3632b12f (merge of PR #3699, approved by markscott-ms, part 1 of 19 of #3396).
+
+- On a read-only Hub (`calm.readonly=true`), each MCP tool that changes data returns a tool error. Read and search tools still run. The REST read-only filter does not cover `/mcp`, so this is the MCP equivalent.
+- The read-only check runs before the permission check. A tool with no permission annotation and no `@Authenticated` counts as a write.
+- The REST audit filter does not record these refusals.
+- `tools/list` still lists the write tools on a read-only Hub. Hiding them is a planned follow-up, not merged, and no decision is recorded.
+- The other constraints above are unchanged.
+
+## Correction, 13 November 2026 (starter architecture)
+
+Source: a4d2a9ca34a22aa181b56a06260845bcebae0d29 (merge of PR #3694, approved by rocketstack-matt, closes #3689; first parent 34b995680031519162ad2a7920db89877c339a12).
+
+- On create, Hub also writes `my-architecture` version `1.0.0` as the owner, after the owner grant. This is a third write. The "two store calls" statement in the 13 November note is out of date.
+- The starter write is best effort. A failure is logged and `PUT` still returns 201, so a namespace can exist without it. The write is internal, not a REST request, so the REST audit filter does not record it.
+- Content deletion requires global admin. So a new namespace is not empty while the starter exists. The "deleting an empty personal namespace" reclaim path then applies only when `calm.namespaces.personal.starter-architecture=false` or after a global admin deletes the content.
+- The starter depends on `META-INF/calm-schemas/versions.txt`. With no release listed, Hub skips it with a warning.
+- The actor node and the description hold the principal name. With `calm.auth.allow-public-read=true`, all users can read them.
+- Decision status: the approved, merged PR is the decision. Issue #3689 still shows "Design reviewed and approved" unchecked. No other decision is recorded.
+- The other constraints above are unchanged.
+
+## Team note, 13 November 2026 (group grants)
+
+Source: 1bec366348281a58ec4ce0968634ceaa08fc18fa (merge of PR #3682, approved by rocketstack-matt, part of #3681).
+
+- A user-access grant can name a group (`subjectType: group`). A grant with no `subjectType` is a user grant. The unique indexes are unchanged, and user lookups exclude group rows.
+- Group membership comes from `calm.auth.groups.provider`: `none` (default, so group grants give no access) or `ldap`. A deployment can replace the resolver with its own `GroupMembershipResolver` bean. Only direct membership counts.
+- Group grants are checked only when user grants deny. On a directory error, uncached groups are denied and nothing is cached. Groups cached as members keep access until `cache.positive-ttl` expires. This is a temporary exception to fail-closed behaviour.
+- Group grants can be namespace, domain or GLOBAL admin. This supersedes "only a named user can be an admin" above. The wildcard `*` is still not an admin, and it is not a valid group name. A member of a GLOBAL admin group bypasses the checks and can delete content.
+- The user-access APIs accept `subjectType`. `/user-access/current` includes group-derived grants.
+- LDAP uses the UnboundID LDAP SDK 7.0.5, a new runtime dependency. Native images refuse `provider=ldap` at startup. Invalid LDAP settings stop startup. `simple` bind over `ldap://` needs StartTLS. GSSAPI sets JVM-wide system properties.
+- Membership and DN caches are in memory and are lost on restart.
+- Issue #3681 still shows "Design reviewed and approved" unchecked. The approved, merged PR is the decision. Nested groups and the admin UI panels are not decided or built.
+- The other constraints above are unchanged.
+
+## Correction, 13 November 2026 (read-only MCP tools/list)
+
+Source: fb766775a638eba87425dd4c670f30dd49d92451 (merge of PR #3721, approved by markscott-ms, follow-up to #3699).
+
+- On a read-only Hub, `tools/list` hides each MCP tool that changes data, for all users. The 13 November note that `tools/list` still lists them applies only before this change.
+- `tools/call` still refuses a hidden tool by name with the read-only error.
+- A tool registered through `ToolManager` has no method, so it stays listed and must refuse writes itself.
+- This is not a per-user filter. ADR 0014 still applies.
+- The other constraints above are unchanged, including the open difference on PUT audit entries.
+
+## Team note, 13 November 2026 (oldest MongoDB)
+
+Source: cec3df66ac6a5b80c17ccb9e028bf3c841230f8d (merge of PR #3700, approved by markscott-ms, part 2 of 19 of #3396).
+
+- The oldest MongoDB that Hub supports is 5.0. Earlier docs said 4.4+. MongoDB 4.4 cannot store a decorator that has a `$schema`.
+- The integration suite runs on `mongo:5.0`. The `calm.it.mongo-image` property selects another image. This does not decide #3396.
+- The other constraints above are unchanged.
+
+## Team note, 13 November 2026 (reserved decorator types)
+
+Source: e4040ea72581394abbbc60921d2ff245560e31ca (merge of PR #3703, approved by markscott-ms, part 5 of 19 of #3396).
+
+- An operator can reserve a decorator type with `calm.decorators.reserved."<type>".writers`. Only the listed principals can create or update that type, through REST or MCP. A namespace grant does not override this. Global admins are not exempt from it. Other callers get 403 (REST) or a tool error (MCP). No type is reserved by default.
+- A reserved decorator is append-only. A `PUT` stores a successor (201, new id). The old decorator stays in its history, at `GET .../decorators/{id}/history` and in the MCP tool `getDecoratorHistory`. One request gives an `UPDATE` and a `CREATE` audit entry.
+- Delete needs global admin and removes the whole history. It gives 409 if another write supersedes the decorator first.
+- Decorators outside reserved types still overwrite in place. The statement above that updates overwrite in place applies only to them. Decorators still share one document per namespace, because #3639 is not done.
+- Hub validates a decorator with a bundled `$schema` on write (400, at most 20 errors). A decorator with an unknown `$schema` is not validated. This adds a dependency on the bundled calm-schema files and on `io.vertx:vertx-json-schema`.
+- Writes over 1 MiB give 413. Wrong field types give 400. In GitHub mode, decorator writes give 501 before these checks.
+- Not decided or not built: #3639 and Hub-owned fields (#3716). Issue #3396 is a proposal with its design checkbox unchecked. This approval covers only the code in PR #3703. The PR lists differences from ADR 0017 (#3581). No decision on ADR 0017 is recorded here.
+- The other constraints above are unchanged, including the open difference on PUT audit entries.
+
+## Team note, 13 November 2026 (extension manifests)
+
+Source: ef195db61ca6b2441cb40d651249f07290434ac8 (merge of PR #3704, approved by markscott-ms, part 6 of 19 of #3396).
+
+- Hub reads extension manifests (`extension.json`, hubApi 0) at start up, from `calm.extensions.dir` and from the built-in classpath index (ADR 0012). Without either, Hub has no extensions.
+- A bad manifest or setting stops start up, including a bad setting on a disabled extension. Only the build's built-in index and the operator's folder supply manifests. No API adds one. Settings are read at start up only.
+- `GET /api/calm/extensions` lists enabled extensions for any signed-in user. It checks sign-in only, not namespace or domain grants. It never shows `backend-url`. On a read-only Hub it leaves out write routes that are not `readOnly`, and the commands and contributions that use them.
+- Hub does not call extension services yet. `backend-url` is stored but unused, so no trust boundary to an extension exists yet. The identity assertion (#3706) and the proxy (#3707) are not merged.
+- Native images include `META-INF/calm-extensions/**`.
+- Difference, not resolved: ADR 0012 says an invalid manifest stops Hub. Merged code checks command `input` only for path parameters, and does not validate `input` or `output` as JSON Schema. The PR does not list this as a deliberate difference. No decision is recorded.
+- Issue #3396 still shows "Design reviewed and approved" unchecked. This approval covers only the code in PR #3704. The UI extension points, the CLI and MCP exposure are not decided here.
+- The other constraints above are unchanged, including the open difference on PUT audit entries.
+
+## Team note, 14 November 2026 (extension identity signer)
+
+Source: d08d6bc39f655badd142fd12219be1b98dec6a73 (merge of PR #3706, approved by markscott-ms, part 8 of 19 of #3396. It makes ADR 0010 Accepted.)
+
+- Hub signs a short-lived identity assertion for extensions (`typ: calm-ext+jwt`). It uses the JDK, with RS256 (RSA 2048 bits or more) or ES256 (P-256). A shared secret is refused. Keys are set in `calm.extensions.identity.*`.
+- `GET /api/calm/auth/jwks` is public in every profile. It lists the public keys. It is an exception to the authenticated default. It is not a permission-checked REST request.
+- Hub refuses a bearer token with `typ: calm-ext+jwt` in every auth mode, with a 401. An assertion is never a credential to Hub.
+- Hub does not start if an enabled extension has routes and no signing key. The first public key must match the private key.
+- The extension id `identity` is reserved.
+- Hub sends no assertion yet. The proxy (#3707) is not merged. This updates the 13 November extension manifests note: #3706 is merged, and no outgoing call is signed.
+- Difference, not resolved: `docs/docs/calm-hub/index.md` says Hub signs a JWT "for each call". No merged code path signs a call. No decision is recorded.
+- The PR lists no native-image test for the signer.
+- Issue #3396 still shows "Design reviewed and approved" unchecked. This approval covers only the code in PR #3706 and the status of ADR 0010. The proxy and the `jti` audit entry are not decided here.
+- The other constraints above are unchanged, including the open difference on PUT audit entries.
+
+## Team note, 14 November 2026 (extension proxy)
+
+Source: 55a173fbcb3b26ce17b91a55864173f70a06b0ee (merge of PR #3707, approved by markscott-ms, part 9 of 19 of #3396).
+
+- Hub calls extension backends. `/api/calm/extensions/{id}/api/{route path}` proxies each route that a manifest declares. This supersedes "Hub does not call extension services yet" (13 November) and "Hub sends no assertion yet" (14 November). MCP tools do not use the proxy yet (#3712).
+- Hub signs a short-lived identity assertion for each proxied call. It carries the caller's principal, extension, route, scope, the namespace or domain that the scope checks, method, path and query, and a hash of the body. Only a short list of request headers is forwarded. The caller's token and cookies never reach the backend. This resolves the 14 November difference about "a JWT for each call".
+- Every route scope needs a signed-in caller, also with `calm.auth.allow-public-read=true`. Hub takes the namespace or domain only from the path.
+- On a read-only Hub, `ReadOnlyRequestFilter` exempts only the proxy path. The proxy then allows `GET` and each `readOnly` route. Other JAX-RS paths still get `405` for mutating methods.
+- Each call to a route that is not `readOnly`, including `GET`, writes an `EXTENSION` audit entry with the extension id, route id and `jti` when sent. New values: action `READ`, entity type `EXTENSION`, outcomes `FAILURE` and `UNKNOWN`. An older Hub cannot read these rows, so delete or archive them before a rollback. This is an operator exception to the append-only audit log.
+- Hub does not start if an enabled extension has routes and `calm.auth.enabled=false`, unless `calm.extensions.allow-without-auth=true`. Use that setting for local development only.
+- Per-extension or global limits apply to request and response size, connect and request time, and concurrent calls. A backend failure gives `502`, a timeout `504`, and a busy extension `503`. Replies are buffered. A `POST` with no JSON `Content-Type` gets `415`, also with no body. This applies to extension routes only.
+- Backends read Hub's public keys from `GET /api/calm/auth/jwks`. Their `iss` must match `calm.hub.base-url`.
+- Accepted by markscott-ms: an extension can receive data from a `users.<name>` namespace, or from any namespace with global read removed, and may store it outside Hub's access control. An admin of the `users` root can use an extension's write or admin route on every personal namespace under it.
+- Not decided or not built: #3396 is still a proposal with its design checkbox unchecked. This approval covers only PR #3707. The MCP proxy (#3712) and the follow-up fixes (a JWKS fetch cooldown, and a backend `401` that becomes `502` and is audited as `UNKNOWN`) are not merged.
+- Difference, not resolved: the PR does not say whether the REST audit filter also records a proxied `POST`, `PUT` or `DELETE`. The filter does not name the proxy resource. The 13 November difference on PUT audit entries stays open.
+
+## Team note, 14 November 2026 (extension blocks)
+
+Source: 670f4eb087b730246bf1faee52cc79920d1cc902 (merge of PR #3708, approved by markscott-ms, part 10 of 19 of #3396).
+
+- The Hub UI renders the blocks that an extension route returns. The merged schema defines seven types: `markdown`, `keyValue`, `stats`, `table`, `cards`, `alert` and `links`. The PR text lists six.
+- Hub serves the hubApi 0 blocks schema at `GET /api/calm/extensions/schema/0/blocks.schema.json`. It needs a signed-in caller, also with `calm.auth.allow-public-read=true`. Neither Hub nor the UI validates a reply against it. The UI accepts a reply when `hubApi` matches and `blocks` is an array. An unknown block type shows a placeholder.
+- In the UI, Markdown skips raw HTML and shows images as alt text. External links must be `http` or `https`. A Hub link needs `namespace`, `type`, `id` and `version`, none of them `.` or `..`. Otherwise the link shows as text.
+- A dropped file's node leaves the selection when the file goes away, so extension requests do not send it with the loaded architecture's identity.
+- Decision status: the approved, merged PR is the decision for this code. Issue #3396 still shows "Design reviewed and approved" unchecked. The placements are interim. The PR says #3713 replaces them. The CLI and MCP exposure are not decided or built here.
+- The other constraints above are unchanged, including the open difference on PUT audit entries.
+
+## Correction, 14 November 2026 (built-in extensions)
+
+Source: 2dc48b0981fba06513dcb6c2c9ab37f9805b5f44 (merge of PR #3709, approved by markscott-ms, part 11 of 19 of #3396. First parent 670f4eb087b730246bf1faee52cc79920d1cc902.)
+
+- Hub ships two built-in extensions from the classpath index, `control-evaluation` and `deployment`. They are enabled by default. `calm.extensions."<id>".enabled=false` turns one off. Hub has these two extensions even when `calm.extensions.dir` is not set. The statement "Without either, Hub has no extensions" in the 13 November note applies only before this change.
+- The hubApi 0 overlay schema adds optional `hide`, `key` and `time`, and no longer requires `default`. A bad built-in manifest stops start up, as with any other manifest.
+- Cross-component dependency: the Hub UI draws decorator views from `GET /api/calm/extensions`. If the registry cannot load, the UI draws the bundled copy of both built-in views, even when an operator turned one off. The merged code does this. The PR does not decide it as a permanent rule.
+- Issue #3396 is still a proposal with its design checkbox unchecked. This approval covers only PR #3709. Other extension points, the CLI and MCP exposure are not decided here.
+- The other constraints above are unchanged, including the open difference on PUT audit entries.
+
+## Team note, 14 November 2026 (conventions)
+
+Source: b45be1ed07c0d04469409952e042fa275a1e60db (merge of PR #3744, approved by markscott-ms, refs #3727. It makes ADR 0019 Implemented.)
+
+- Hub has a convention resource at `/api/calm/namespaces/{namespace}/conventions/{type}`. Versions are immutable. Each namespace can name one default per type, and a child namespace inherits the nearest ancestor's default. `c4-mapping` is the only type. `GET /api/calm/convention-types` lists the types for any signed-in user, with no grant check.
+- Permissions: creating conventions needs WRITE. Setting or removing a default needs ADMIN on that namespace. Reading the default needs READ on the requested namespace, and the existing rule also checks its ancestors. Conventions have no DELETE.
+- Lifecycle: a namespace that holds a convention or a default cannot be deleted. So the empty personal namespace reclaim path also needs no convention or default.
+- Storage: Mongo collections `conventions`, `conventionVersions` and `conventionDefaults`, with a unique index (schema version 17). Nitrite has the same stores. In GitHub mode, `conventions/<type>/default.json` is the default and is read by path, not by id. Hub does not write these files.
+- Dependency: Hub validates each type against its own bundled schemas in `META-INF/calm-convention-types/`, not against released calm-schema releases. The `c4-mapping` file is a temporary copy of an open calm-schema change (finos/calm-schema#54). Replace it when calm-schema publishes the standard. Hub does not start if a type schema is missing or broken.
+- Difference, not resolved: the `getConvention` MCP tool accepts semver only, so GitHub-mode commit versions cannot be read through it. The PR says a follow-up is planned. No decision is recorded.
+- Decision status: the approved, merged PR is the decision. Issue #3727 still shows "Design reviewed and approved" unchecked.
+- The other constraints above are unchanged, including the open difference on PUT audit entries.
+
+## Team note, 14 November 2026 (convention default status)
+
+Source: 1e38a517bcfbf91edad0d4dd7614367d8c5328df (merge of PR #3745, approved by markscott-ms, refs #3727).
+
+- `GET /api/calm/namespaces/{namespace}/conventions/{type}/default` returns `204 No Content` when the namespace exists and no namespace in its chain sets a default. An unknown namespace still returns `404`. This replaces the `404` for "no default" that ADR 0019 described.
+- Clients must treat `204` as "no default applies" and `404` as an error. The CLI client and the planned `calm docify` (#3750) depend on this.
+- The other constraints above are unchanged, including the open difference on PUT audit entries.
+
+## Correction, 14 November 2026 (MCP extension tools)
+
+Source: 471dad65289cdc0f070505ca3b1ddc7ca3ee2a9d (merge of PR #3712, approved by markscott-ms, part 14 of 19 of #3396; first parent b70ce4bd5681d42cc04d4585f9488ada1fd5d86d).
+
+- With MCP on, Hub registers one `ext_<id>_<command>` tool for each command of an enabled extension. Each MCP call goes through `ExtensionProxyService`. This supersedes "MCP tools do not use the proxy yet (#3712)" in the 14 November extension proxy note.
+- Each MCP call has the proxy's scope, read-only, audit and size rules. Scope is checked before the input schema. On a read-only Hub, commands of write routes are not registered as tools.
+- Command input is checked against a limited JSON Schema 2020-12 subset. Patterns match in linear time (RE2J). An argument is limited to 1 MiB.
+- A 2xx reply that does not match the command's output schema is a tool error.
+- Hub skips, with a warning, a command whose schema it cannot register, and start-up continues. This is an MCP registration rule only. Manifest checks are unchanged.
+- Decision status: the approved, merged PR is the decision for this code. Issue #3396 still shows "Design reviewed and approved" unchecked. The follow-ups named in the PR (a second authorisation check, a size check during argument copy) are not merged.
+- The other constraints above are unchanged, including the open difference on PUT audit entries.
+
+## Team note, 15 November 2026 (decorator timestamps)
+
+Source: 100b49ac42b8ef1e09281e12192c9155d0caa8a5 (merge of PR #3716, approved by markscott-ms, part 18 of 19 of #3396. First parent 5bb86c1df884431ad41a6c6870eb558b6a1551b0.)
+
+- Hub sets the decorator times, from the Hub server clock, as UTC ISO-8601 strings with milliseconds. It stores `creationDateTime` and `updateDateTime` beside the decorator in MongoDB and NitriteDB, and returns them on every read, also through MCP. A superseded history entry gets `supersededDateTime`. The successor's `creationDateTime` equals that time.
+- An in-place update keeps `creationDateTime` and moves `updateDateTime`.
+- A write that sends `creationDateTime`, `updateDateTime`, `supersededDateTime`, `supersedes` or `supersededBy` at the top level of a decorator gets `400` on REST, or a tool error on MCP. This is a breaking change. A key inside `data` is still accepted.
+- A decorator stored before this change has no times. Hub never invents a `creationDateTime` for it. An in-place update gives it an `updateDateTime` only.
+- Correction to the 13 November reserved decorator types note: the Hub-owned fields are merged, so they are no longer listed as not built.
+- Decision status: the merged PR is the decision for this code. Issue #3396 is still a proposal with its design checkbox unchecked, and this approval does not decide the rest of it or #3639.
+- Difference, not resolved: a `Decorator` omits absent times, but a history entry sends `supersededDateTime: null`. The reviewer asked for one shape. The author planned a follow-up, which is not merged. No decision is recorded.
+- The other constraints above are unchanged, including the open difference on PUT audit entries.
+
+## Correction, 15 November 2026 (MCP commit SHA versions)
+
+Source: f514e084e5dd5c4007e89b0513eac5dedfa330ee (merge of PR #3761, approved by rocketstack-matt, fixes #3755; first parent 5a78c6142e366d1ced380d9d0f08e585ead42658).
+
+- The MCP get tools for architectures, patterns, standards, interfaces, controls, timelines and conventions accept the same versions as their REST endpoints, including commit SHAs in GitHub mode. Five of them also accept `-SNAPSHOT`. This resolves the difference in the 14 November conventions note about `getConvention`.
+- The MCP create and update tools still accept semver only.
+- The other constraints above are unchanged, including the open difference on PUT audit entries.
+
+## Team note, 15 November 2026 (decorator storage limit)
+
+Source: 7b130fd0893a9e2a487dce2d8ea2fba5a315f6dc (merge of PR #3581, approved by rocketstack-matt. It adds ADRs 0015 to 0017 as Proposed, with no code.)
+
+- Reserved decorator types share one MongoDB or NitriteDB document per namespace. A write that would pass 16 MB gives 413. Then every decorator write in that namespace fails until #3639 is done. The 24 October note on shared documents does not state this limit.
+- A `PUT` on a decorator that is already superseded gives 409.
+- The `validation` type, the `system` flag, supersede by key, the validation and outbox designs (ADRs 0015 and 0016) and #3639 are proposals. They are not built, and this approval does not authorise them.
+- The other constraints above are unchanged, including the open difference on PUT audit entries.
+
+## Team note, 16 November 2026 (extension ADR status)
+
+Source: 107032061a24dd2cc8429e37db18e16fb745fce1 (merge of PR #3582, approved by rocketstack-matt, documentation only, part 4 of 4 of #3396).
+
+- ADRs 0009 and 0011 to 0017 are Accepted. This supersedes their "Proposed" status in the 15 November note. Acceptance records the design. The status lines say what is built.
+- ADRs 0015 and 0016 are Accepted and not built. This supersedes the 15 November statement that they are proposals. Merged code has no validation, outbox, `validation` type or `system` flag. The PR gives no build date.
+- Decided, not built (ADR 0015): validation runs after the write, and the first enforcement is `record` only. A validator error or timeout is `not-met`, never a pass. GitHub mode is out of scope. Validation needs calm-server changes that are not merged.
+- Decided, not built (ADR 0016): delivery is at least once. Events are thin and hold no document. A subscriber reads the document with its own grant.
+- Trust boundary (ADR 0013): no third-party extension code runs in Hub's origin. Extension UI code, if any, runs only in a cross-origin sandboxed iframe without `allow-same-origin`. The `postMessage` bridge never carries a token. The iframe tier is not built.
+- Difference, not resolved: ADR 0012 is Accepted. It requires JSON Schema validation of each command input and says an invalid manifest stops Hub. Merged code checks command input only for path parameters (13 November note). The status "manifest validation built" does not resolve this. No decision is recorded.
+- The other constraints above are unchanged, including the open difference on PUT audit entries.
+
+## Team note, 16 November 2026 (diagram lenses)
+
+Source: 12d88399601f8016bf2d5d56c5f15464237b486f (merge of PR #3771, approved by markscott-ms, part of #3728).
+
+- An extension can contribute a `diagram-lens`. Its readOnly POST route returns a graph, and Hub draws it with the extension's notation file. No extension code or markup runs in the browser (ADR 0013). The Diagram tab does not list lenses yet (#3749).
+- A readOnly POST route can declare `hubData`. Hub then reads the document, its detailed architectures and the convention default with the caller's scope, and sends them as the body. The caller's body is not sent.
+- `calm.extensions."<id>".send-identity=false` stops Hub from sending an identity assertion to that extension. Hub then needs no identity key for it, and its audit entries have no `jti`. Allowed only when every route is GET or readOnly. This supersedes "Hub signs a short-lived identity assertion for each proxied call" (14 November) for such extensions.
+- An open service (`CALM_OPEN_ACCESS=true`) receives user-scoped data with no assertion. Hub does not check its identity. This is an operator choice.
+- Hub ships a core notation file. The C4 and ea-layers services run as sidecars, not inside Hub.
+- Cross-component dependency: calm-hub-ui adds the ELK layout library.
+- Decision status: the merged PR is the decision for this code. Issue #3728 still shows "Design reviewed and approved" unchecked. Other C4 mapping work is not decided here.
+- The other constraints above are unchanged, including the open difference on PUT audit entries.
+
+## Team note, 16 November 2026 (lens ids)
+
+Source: d9fd6078c249fc7e2f17fde190a05e25fc413e92 (merge of PR #3749, approved by markscott-ms, part of #3728; first parent 12d88399601f8016bf2d5d56c5f15464237b486f).
+
+- The Diagram tab lists two built-in lenses, `calm` and `json`, then the `diagram-lens` entries of enabled extensions. `?lens=<id>` selects one. `?tab=json` redirects to the `json` lens.
+- Lens ids are a contract. Hub does not start if two enabled extensions declare one lens id, or if an extension declares `calm` or `json`. The merged code is in `ExtensionRegistry` and `ExtensionManifestLoader`.
+- Cross-component dependency: the Diagram tab gets extension lenses from `GET /api/calm/extensions`. Until that loads, only `calm` and `json` show, and a link to an extension lens waits.
+- Decision status: the merged PR is the decision for this lens UI. Issue #3728 still shows "Design reviewed and approved" unchecked. Other C4 work is not decided here.
+- The other constraints above are unchanged, including the open difference on PUT audit entries.
+
+## Team note, 18 November 2026 (extension logos)
+
+Source: a71aebf4ea549e4065da280811ac0215677aab48 (merge of PR #3810, approved by markscott-ms, closes #3797).
+
+- An extension manifest can declare `logo`, with a required `light` file and an optional `dark` file, both in the extension folder. Hub checks each file at start up. A bad or missing logo stops start up, as with other manifest problems.
+- Hub serves the checked images at `GET /api/calm/extensions/{id}/logo/{light|dark}`. It needs a signed-in user, as `GET /api/calm/extensions` does. It checks no namespace or domain grant. Hub never fetches a logo from a URL.
+- Trust boundary: Hub serves extension-supplied SVG. The UI shows it only as an `img` from a `data:` URL, so no script runs (ADR 0013). `ImageAsset` also refuses active or external SVG content. This is a second defence.
+- Cross-component dependency: a Content-Security-Policy for the Hub UI must allow `img-src data:`. Without it, the UI shows the markers.
+- The registry lists logo file names and leaves out the images.
+- Decision status: the merged PR is the decision for this code. Issue #3797 still shows "Design reviewed and approved" unchecked. Search and chat attribution and organisation branding are not decided here.
+- The other constraints above are unchanged, including the open difference on PUT audit entries.
+
+## Team note, 18 November 2026 (organisation branding)
+
+Source: 7791971f9cbe0e48e79f5e9eb1f0f33def9afbfe (merge of PR #3812, approved by markscott-ms, closes #3795. First parent 9b99631968f33bd1efa6c37a0866e83fdc21e14d.)
+
+- Operators set the name, logo and colours under `calm.ui.branding.*`, and the start page and menu layout under `calm.ui.navigation.*`. Hub checks them at start up. A bad value or logo file stops start up.
+- `GET /api/calm/ui` returns new `branding` and `navigation` sections. Each is left out when it is not configured.
+- `GET /api/calm/ui/branding/logo/{light|dark}` serves the configured logo. It needs a signed-in user and checks no namespace or domain grant.
+- Hiding Namespaces or Control domains changes navigation only. It does not revoke access, disable APIs or break authorised deep links.
+- Cross-component dependency: the Hub UI reads `/api/calm/ui` for branding and the start page. If the read fails or times out, the UI uses its defaults.
+- Decision status: the approved, merged PR is the decision for this code. Issue #3795 still shows "Design reviewed and approved" unchecked.
+- The other constraints above are unchanged, including the open difference on PUT audit entries.
+
+## Team note, 18 November 2026 (extension destinations)
+
+Source: 789408fab859eab9e3f112c9f67947d7d1ddbada (merge of PR #3813, approved by markscott-ms, refs #3799, stacked on #3812).
+
+- An extension link names a destination: `href`, `hub` (one resource version, with optional `element` and `extension`), or `screen` (a top-level extension screen, with an optional resource `context` and `params`). The contract is `blocks.schema.json` `$defs/destination` and `$defs/link`. The 14 November rule for a `hub` link still holds: namespace, type, id and version are required.
+- A lens `hub` target accepts `element` and `extension`. The manifest loader reserves the lens param names `extension` and `exact`.
+- A link is not a permission. Hub checks access when each page loads. A screen route checks its own `scope`.
+- `ExtensionDestinations` checks destinations and links with limits that the schema cannot express. Difference, not resolved: the user docs and `calm-hub/AGENTS.md` say search results and chat citations pass through it, and that Hub drops links to namespaces the user cannot read. No caller appears in the merged changed paths, so this evidence does not show that Hub applies the check. No decision is recorded.
+- Decision status: the merged PR is the decision for this code. Issue #3799 still shows "Design reviewed and approved" unchecked. Other extension points, search and chat attribution are not decided here.
+- The other constraints above are unchanged, including the open difference on PUT audit entries.
+

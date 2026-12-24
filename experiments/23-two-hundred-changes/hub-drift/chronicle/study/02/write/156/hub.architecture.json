@@ -1,0 +1,590 @@
+{
+  "$schema": "https://calm.finos.org/release/1.2/meta/calm.json",
+  "metadata": {
+    "revision": "d2153b8e431127c7bef5a830f8e4549a10ff99ea",
+    "decisions": {
+      "read": {
+        "node": "permissions",
+        "text": "For a namespace read, check every level including the namespace. A write or admin grant at any ancestor or the namespace itself covers that action. Write includes read. Admin includes both. Group grants count the same, but only when the user's own grants deny. A deployment can bypass namespace read checks by enabling public read. In GitHub mode, a namespace with no groups and no calm.oidc.roles.access is readable by any authenticated user only when calm.oidc.roles.allow-authenticated-read is true; the default false denies it."
+      },
+      "grants": {
+        "node": "permissions",
+        "text": "Ordinary namespace creation gives everyone read access there. Personal namespaces are the exception: their owner gets admin and no wildcard read. A named user, a named group or the wildcard can receive read or write. A named user or a named group can receive admin; the wildcard cannot. Global admins, including members of a group with a GLOBAL admin grant, bypass the checks, except the writers of a reserved decorator type. Deleting content requires global admin."
+      },
+      "groupMembership": {
+        "node": "groups",
+        "text": "Group grants give access only when calm.auth.groups.provider=ldap; the default none gives them no access. Decided and merged in #3682 (proposal #3681): the ldap provider reads membership through the UnboundID SDK, not JNDI. Lookups fail closed: a directory error denies uncached groups and caches nothing, and cached memberships last until their entry expires. Nested groups are not resolved. Native images refuse provider=ldap at startup; LDAP there is a follow-up. The GSSAPI bind has no automated test."
+      },
+      "audit": {
+        "node": "server",
+        "text": "The REST audit filter records successful and unauthorised or forbidden POST, PUT, PATCH and DELETE requests after routing. A metadata PATCH is an UPDATE. A superseding decorator PUT gives an UPDATE of the old id and a CREATE of the new id. Database audit entries are append-only. No REST endpoint exposes the log. The extension proxy audits each call to a route that is not readOnly, with the route id and jti. A form submission also records each file of a file field as field:type:size, never its name or content. Each chat message is audited as a READ, though its route is readOnly, with the namespace, type, id and version of the resource it shares. The record never holds the message text. An extension request that Hub refuses with 401 is not audited, unlike core CRUD, which records it as DENIED. On a read-only Hub the log line is the only record of a chat message."
+      },
+      "versions": {
+        "node": "storage",
+        "text": "Both databases now use shared helpers to separate headers from versions for architectures, patterns, flows, standards, interfaces, timelines, decision records and conventions. Store semantic versions with dots. Decision revisions stay numeric and their titles are on the headers."
+      },
+      "controls": {
+        "node": "storage",
+        "text": "Control requirements and configurations now use two such helpers (ADR 0007). Updates overwrite in place, except for a reserved decorator type, which keeps its history (see reservedDecorators). Decorator storage is described in decoratorStorage."
+      },
+      "decoratorStorage": {
+        "node": "storage",
+        "text": "Decorators are stored one document per decorator (ADR 0020, implemented in #3697 for MongoDB and NitriteDB; ADR 0004 is fulfilled for Decorator). Indexes: (namespace, decoratorId) unique, (namespace, target, type), and (namespace, supersedes) unique partial as the supersede lock. The 16 MB limit applies to one decorator. The REST and MCP API shapes are unchanged; target matching is in decoratorTargets. Schema 17 to 18 splits existing namespace documents at start up, with no downgrade: back up the decorators collection first. Two decorators with one ID in a namespace fail the step, and Hub refuses requests until an operator removes the duplicate and clears the migration lock. Entries without an integer ID or decorator object move to decoratorsUnmigrated and are not deleted. A supersede inserts the successor before it marks the old decorator, so a failure leaves two current decorators. A delete accepts a mark that points to no decorator as current. History and delete follow links with indexed finds. GitHub mode is not affected."
+      },
+      "decoratorTargets": {
+        "node": "server",
+        "text": "Decorator targets (#3967, closes proposal #3964, approved and merged). A target that is an architecture path with no version, /api/calm/namespaces/{ns}/architectures/{id}, applies to every version of that architecture. A read with a version target also returns those decorators, on REST and MCP, in both stores (one rule, DecoratorTargets.matching). A read with an architecture target returns only architecture-level decorators. Other architectures and namespaces never match, and superseded decorators stay out. A decorator may hold both kinds of target. Otherwise a read matches the stored target string exactly, so a target uses the numeric id and the dashed version form that the UI reads. Patterns (.../patterns/{id}) are not covered; #3964 leaves them open. Writes need no change."
+      },
+      "implements": {
+        "node": "server",
+        "text": "To find implementations of a pattern, Hub checks each readable architecture’s $schema when queried. Compare the path to that pattern version, ignoring host and normalising version spellings. A missing pattern version gives 404. Do not infer a match from similar shapes."
+      },
+      "standards": {
+        "node": "server",
+        "text": "Hub seeds three released decorator standards into finos.calm from hand-made copies in calm-hub/mongo/standards/finos.calm: deployment 1.0 (standard id 1), Kubernetes 1.0 and control evaluation 1.0. Their calm.finos.org $ids have resolved since 2026-10-26. Hub also bundles the copies and validates decorator writes against them (see decoratorWrites). How Hub gets standards in future is not decided (#3434). Approval of #3435 does not decide it."
+      },
+      "standardFolders": {
+        "node": "repos",
+        "text": "GitHub mode reads Standards from standards/ and the temporary standard-nodes/ alias. The alias replaces building-blocks/, which is no longer read as Standards. Removing the alias and Markdown Standards is proposed in #3228 but not decided or implemented. Office Hours #3052 decided that reusable node definitions use the Standard type."
+      },
+      "timelines": {
+        "node": "server",
+        "text": "The name-based /calm API also serves timelines. Their versions may be snapshots there, but numeric-ID timeline endpoints accept only release versions. An architecture's timeline is the latest release that references it, so a snapshot never shadows a release. Archived versions and timelines are left out unless includeArchived=true (see resourceMetadata). Mapped timelines need a top-level title. GitHub mode reads them only."
+      },
+      "personalNamespaces": {
+        "node": "personal",
+        "text": "Personal namespaces (ADR 0018, Accepted in #3690) are off unless the root exists and has a wildcard read grant, checked on each request. PUT /api/calm/me/namespace creates users.<segment> with an admin grant for the caller and no wildcard read, or claims an existing users.<segment> that has no grants. On either path Hub then writes my-architecture 1.0.0, a starter CALM document, unless calm.namespaces.personal.starter-architecture is false (#3689). A failed write is logged and the response is unchanged. A PUT that returns 200 writes nothing, so a deleted starter stays deleted. GET reports such an unclaimed namespace as not created. POST /api/calm/namespaces and the MCP createNamespace tool reject direct children of the root. The Hub UI card (#3692) is built."
+      },
+      "mcpReadOnly": {
+        "node": "mcp",
+        "text": "On a read-only Hub (calm.readonly=true), each MCP tool that changes data is refused before the permission check (#3699). The REST read-only filter does not see /mcp. tools/list hides those tools for all users (#3721, merged, Hub-wide, not per user as ADR 0014 requires). tools/call still gets the read-only error. A tool registered through ToolManager has no method, so it stays listed and must refuse writes itself."
+      },
+      "extensionMcpTools": {
+        "node": "mcp",
+        "text": "With calm.mcp.enabled, each command of an enabled extension is an ext_<id>_<command> tool (#3712). A call goes through the extension proxy, so scope, read-only, audit and limit rules match REST. A form route cannot also be a command's route, so MCP cannot submit a form. Tools are not hidden from callers who lack the scope: the proxy checks scope on each call, and before the input schema. Input patterns match with RE2J. A 2xx reply must match the output schema, or the call is a tool error. A non-object output is wrapped in result. On a read-only Hub, a command that is not read-only is not registered. This is Hub-wide, not per user, as with #3721. A command whose schema MCP clients cannot compile is skipped with a warning. Manifests and backends are trusted operator configuration. Native builds bundle the 2020-12 meta-schemas."
+      },
+      "decoratorWrites": {
+        "node": "server",
+        "text": "REST and MCP decorator writes share one service (#3703). Checks run in this order: GitHub mode refuses writes with 501; a body over 1 MiB gives 413; a Hub-owned field (creationDateTime, createdBy, updateDateTime, updatedBy, supersededDateTime, supersedes or supersededBy) gives 400; a field of the wrong type gives 400; a reserved type without a writer gives 403; a decorator with a $schema that Hub bundles must match it (400, at most 20 errors), where bundled means the three decorator standards and each release's base decorator definition; a key the store cannot keep gives 400 (MongoDB: a NUL character). A $schema that Hub does not bundle is accepted unchecked. Lists return only current decorators. Delete needs global admin, removes the whole history and gives 409 if another write supersedes the decorator first."
+      },
+      "decoratorTimestamps": {
+        "node": "storage",
+        "text": "Hub sets creationDateTime, createdBy, updateDateTime and updatedBy on each stored decorator, and supersededDateTime on a history entry when a newer decorator supersedes it. The writers are the caller's principal (see writeStamps). A create sets all four fields. An in-place update sets updateDateTime and updatedBy only. A supersede gives the successor all four fields and the old decorator supersededDateTime only. Both stores keep these fields beside the decorator and return them on every read, also through MCP. Times are UTC ISO-8601 strings with milliseconds. A decorator stored before this change has no creator, and no time until it is updated. Hub never invents a creationDateTime or createdBy. The Hub web app does not send the writers. A decorator omits an absent field, but a history entry sends supersededDateTime as null. A follow-up to use one shape was promised in the #3716 review and is not merged."
+      },
+      "reservedDecorators": {
+        "node": "permissions",
+        "text": "An operator reserves a decorator type with calm.decorators.reserved.\"<type>\".writers. None is reserved by default. Only the listed principals may create or update a decorator of that type, after the WRITE check, on REST and MCP. A namespace grant does not override this, and a global admin is not exempt, except on delete. An update that moves a decorator into or out of a reserved type supersedes it: the update gives 201 with the new id, and the old decorator stays in history (GET .../decorators/{id}/history, which needs READ). This differs deliberately from ADR 0017 (#3581)."
+      },
+      "extensionIdentity": {
+        "node": "identity",
+        "text": "ADR 0010 is Accepted (#3706, approved). Hub signs an identity assertion (typ calm-ext+jwt) with the JDK, not a JWT library. RS256 needs an RSA key of 2048 bits or more, ES256 a P-256 key. A shared secret is refused. GET /api/calm/auth/jwks is public. Its first key signs and the others only verify, so keys rotate through calm.extensions.identity.public-key-locations. ttl-seconds defaults to 60 and is at most 300. Hub refuses a bearer token with typ calm-ext+jwt in every auth mode, whatever its signature, and answers 401 itself. Hub does not start without a signing key when an enabled extension that sends identity has routes. Hub sends it on each proxied extension call (#3707), each search request (#3818) and each chat message (#3819), with a jti that the audit log keeps for routes that are not readOnly and for chat (ADR 0011). An extension can set send-identity=false (#3771), allowed only when every route is GET or readOnly: Hub then sends no assertion, needs no keys for it, and the audit entry has no jti. Native-image signing is not tested. A route with callerPermissions (#3989) adds a perm claim to the assertion: the caller's read, write and admin actions on the {namespace} of the path, from the same checks as the route scope. The loader requires {namespace} in that path, and the registry refuses send-identity=false for such an extension. The claim is in the signed assertion, not in hubData, so the backend can trust it. Hub still checks each write by route scope."
+      },
+      "extensionPages": {
+        "node": "extensions",
+        "text": "Extension pages (#3989, approved and merged). A screen with menu: false stays out of the side menu and the home card; links still open it. A reply may set heading (at most 200 characters) as the page heading and tab title; the contribution title stays while the reply loads and after a failed load. A section block groups blocks under an openable heading, at most 2 levels deep, with an optional contents list. Section open state is kept per section id while the slot reloads. These are optional fields and a block type with hubApi still 0. No REST or storage change."
+      },
+      "extensions": {
+        "node": "extensions",
+        "text": "Hub loads extension manifests (hubApi 0) at start up from calm.extensions.dir and the built-in index (ADR 0012, #3704). It validates each manifest against the JSON Schema, then checks route, scope, command, decorator-view, diagram-lens and form references, form field rules, that only one entry or command names each dedicated route, the search-provider and chat route rule (a readOnly POST with no path parameters and no hubData), and the hubData rule: a readOnly POST route with scope read and a resource in its path, which no command may name. A diagram lens, a designer tab or a detail panel may name such a route; a screen or a landing card needs GET (#3968). A bad manifest, notation or setting stops start up. These Java checks deliberately go beyond the ADR list. Command input and output are not validated as JSON Schema at start up, except for MCP registration: a command whose schema MCP clients cannot compile is skipped with a warning, not a start-up failure. GET /api/calm/extensions requires sign-in only, has no resource permission check and never shows backend URLs. A read-only Hub omits write routes that are not readOnly. Enabled extensions with routes need a backend-url, which must be https unless it is loopback or allow-http is true. They also need calm.auth.enabled, unless calm.extensions.allow-without-auth is true (local development only). Extension ids dir, identity, http, allow-without-auth and chat-provider are reserved, because they clash with calm.extensions settings. The built-in index lists control-evaluation and deployment (#3709), two decorator-view manifests that an operator can turn off with calm.extensions.\"<id>\".enabled=false. An overlay can hide values, group entries by key and keep the newest by time; its default is optional. The Hub web app reads decorator views from the registry and, if it cannot load the registry, draws the bundled copy of both built-ins. Proxy (#3707): /api/calm/extensions/{id}/api/{path} calls a declared route after Hub checks its scope and read-only mode. A dedicated form, wizard, search or chat route is refused here with 404. Namespace and domain scopes also check that resource. The authenticated scope checks sign-in only and gives the backend no namespace, so the extension must filter its own data by user. A read-only Hub passes GET routes and readOnly routes only; the REST read-only filter exempts this path, the form path, the wizard step path and the chat path. Hub refuses an encoded slash in a path value. A POST without a JSON Content-Type gets 415, also with no body. Request and response size, connect time and request time are capped (calm.extensions.http.*, defaults 1 MiB, 5 s, 10 s and 32 concurrent calls; each extension may override). A redirect, 401, 407, 5xx or unsupported reply type gives 502; a timeout gives 504. Hub never sends the caller's token. A route with hubData gets the body that Hub reads for the caller (the document, its linked architectures and conventions), not the caller's body (#3771). Hub audits each call to a route that is not readOnly, including a refused call after the scope check, and each chat message (extensionChat). Reviewers accepted that a proxied call can reach a personal or private namespace, so a backend may hold that data outside Hub's access control, and that an admin of the users root can act on every personal namespace under it through write and admin routes. MCP extension tools call declared routes through the same proxy (#3712). The Hub web app renders a route's reply as blocks, using the hubApi 0 blocks schema that Hub serves at GET /api/calm/extensions/schema/0/blocks.schema.json (sign-in required). The app checks the hubApi version and a blocks list, and for a table source page its rows and total. Hub does not check replies against the schema. The app asks for confirmation before a call to a route that is not readOnly; this is a UI prompt, and Hub's checks and audit are unchanged (#3708). Extensions can declare a light and an optional dark logo: optional logo in extension.json, naming local PNG, JPEG, WebP or SVG files of at most 256 KiB and 2048 pixels a side. Decided by approved, merged #3810 (proposal #3797). Hub checks each file at start up, and a bad file stops start-up. The registry gives file names only. GET /api/calm/extensions/{id}/logo/{light|dark} needs sign-in and serves the image as private. An SVG with a script, DOCTYPE, external reference or xml:base is refused. Remote image URLs are not supported. #3396 stays a proposal; parts 6, 8, 9, 10, 11 and 14 (#3704, #3706, #3707, #3708, #3709, #3712) are merged, and so is its search-provider part (#3802, #3818)."
+      },
+      "extensionBlocks": {
+        "node": "extensions",
+        "text": "Extension blocks (hubApi 0) let a stat filter a table of the same reply (#3814, closes proposal #3801, approved and merged). A table with search or source needs an id, unique in the reply. A table source is a GET route with readOnly. It goes through the proxy, filters the whole dataset and replies with rows and total ($defs/tableRowsReply). The web app, not Hub's start-up checks, refuses a source route that is not GET and readOnly; this adds no Hub start-up check. The stat value stays the whole-dataset figure. On a screen, filters, search and page are kept in the page address as <id>.filter, <id>.q and <id>.page, up to 12 table keys and pages to 10000; beyond that they stay in the page only. A successful write reloads the block slots and sources of the extension; a failed write does not. A source request line over 4096 characters is not sent. The web app shows rows only when it cannot read source."
+      },
+      "extensionForms": {
+        "node": "extensions",
+        "text": "Extension forms (ADR 0013, proposal #3798) are declared in extension.json and shown by Hub in a screen or an inspector view through a form block (approved and merged in #3815). A form has a closed set of field types (text, multiline, number, choice, checkbox, file), a target (none, a resource version or a node) and a POST, PUT or PATCH route. Hub checks the input in the UI and on the server, then sends {submission, context, input} to POST /api/calm/extensions/{id}/forms/{form}. The context comes from the target, not from the input. The route is dedicated: the generic proxy refuses it, and no command or other entry may name it. The call goes through the proxy, so its scope, read-only, audit and limit rules apply. Calm-Extension-Dispatch says not-sent, sent or unknown; a 502 or 504 is unknown. Hub does not deduplicate submissions. After an unknown outcome the UI repeats only the same UUID and unchanged input, until the outcome is settled or the user forgets it, so the backend must treat a repeated submission ID as a duplicate. Pattern node options (#3825) follow the diagram: nodes at the root, else in the first allOf branch that declares nodes. Nodes in a later allOf branch are not listed. Number limits and defaults must read the same in JavaScript and Java; integer limits are at most 2^53-1. A choice can take its options from a GET readOnly route (optionsFrom). The UI calls it through the proxy as the user types. Hub checks only that the value is one line of text, so the backend must check it. The loader refuses an optionsFrom that names a form route or whose query is a context name. A form block can carry values, which fill the fields in place of the defaults. Hub does not check them, because the UI checks each one before the user can send it. A file field (#3997, closes proposal #3974, approved and merged) has accept, a list of media types that Hub detects from the bytes (PDF, PNG, JPEG, GIF, WebP, plain text, CSV; the loader refuses others), and optional maxBytes and multiple (at most 5 files). The UI sends each file in the input as {name, type, size, content}, with base64 content. Hub checks the base64, the size and the type from the bytes, never from the name or the browser. Hub keeps a name to one line of at most 255 characters with no folder, colon, control or bidi character, so an extension must treat the name as untrusted display text, never as a path. Hub never stores or logs file content. The loader gives each file field without maxBytes an equal share of max-request-bytes, after a reserve of 8 KiB, 3 bytes for each text or choice character and 1 KiB for each file, and refuses a form whose files do not fit. On a screen, fixedTarget shows the screen context target as text, with no chooser. A form can have no fields, for a confirmation-only write. A 2xx JSON reply can name a next link. Hub checks it as a search result link and removes it when it is invalid or names a namespace the caller cannot read (#3996, closes #3971, approved and merged)."
+      },
+      "extensionWizards": {
+        "node": "extensions",
+        "text": "Extension wizards (#3998, closes proposal #3976, approved and merged) are declared in contributes.wizard. Hub draws them as an ordered set of steps, each a set of form fields or a list of 1 to 5 forms from contributes.form. The state route is a GET readOnly route. Hub calls it through GET /api/calm/extensions/{id}/wizards/{wizard}/state, and it returns the progress and saved values of each step. The save route is a POST, PUT or PATCH route without hubData. Hub saves each step through POST /api/calm/extensions/{id}/wizards/{wizard}/steps/{step}, with the form checks, scope, read-only, audit, limit and identity rules. Both routes are dedicated: the generic proxy refuses them. A read-only Hub leaves out a wizard whose save route is not readOnly. Hub checks the state reply only for shape: it keeps known steps, statuses, messages and field values, and gives 502 for a 2xx reply that is not a state. Hub stores no wizard data, and hubApi stays 0. A wizard step draft is kept per target in the browser, so a step never sends to a target whose progress it does not show."
+      },
+      "extensionNavigation": {
+        "node": "extensions",
+        "text": "Extension links are typed destinations (#3813, closes proposal #3799, approved and merged), defined in blocks.schema.json at $defs/destination. A destination is exactly one of: an https href; a Hub resource (namespace, type, id, exact version, optional element and extension, which opens the inspector on that extension); or an extension screen (extension, screen, optional resource context, at most 8 screen params and 12 table keys, and at most 2048 form-encoded characters). The lens schema accepts element and extension in a lens's hub target. A lens param cannot be named extension or exact. A link grants no access: the target page applies its normal checks. Form input never goes in a URL. ExtensionDestinations, the server check for search result links (#3818), is merged. Hub checks each chat citation with the same rule, on the chat stream (extensionChat), and each next link of a form reply (extensionForms). The UI checks links itself, so change both together."
+      },
+      "extensionSearch": {
+        "node": "extensions",
+        "text": "Extension search providers (#3818, closes proposal #3802, approved and merged) add result groups to the Hub search page beside the catalogue. A provider is a readOnly POST route with no path parameters and no hubData. Only Hub calls it, at GET /api/calm/extensions/{id}/search/{provider}, which needs sign-in and works on a read-only Hub. The generic proxy and MCP refuse the route with 404. Hub sends the query (1 to 200 characters) and a limit of 10, with the identity assertion when the extension sends identity. A reply may hold at most 10 results and an optional next cursor that fits a 3584-byte request line. Hub leaves out a result with an invalid id, title or link, a duplicate id, or a namespace that the caller cannot read (READ, every ancestor). An invalid summary is left out and the result stays. A result with no namespace is not checked by Hub, so the provider must filter by the caller's sub. A failed or invalid reply gives 502 and a timeout gives 504; other providers and the catalogue still show. The search route writes no audit entry, because it is readOnly."
+      },
+      "extensionChat": {
+        "node": "extensions",
+        "text": "Extension chat (#3819, closes proposal #3803, approved and merged) streams the reply of one chat entry in Hub UI, on the chat page and as an inspector pane beside an architecture or pattern (#3988). The operator sets calm.extensions.chat-provider to <extension-id> or <extension-id>/<chat-entry-id>. Hub never picks a provider, and an invalid value stops start-up. Only one provider is supported. The chat route is a readOnly POST with no path parameters and no hubData. The generic proxy refuses it, and only POST /api/calm/extensions/{id}/chat/{entry} calls it, with sign-in required. It works on a read-only Hub. Hub checks each message (1 to 100 messages of at most 16,000 characters, the last from the user). Hub sends architecture context only when the user shares it: a namespace, an architectures or patterns resource, its version and an optional selected element. Hub reads the document with the caller's READ check and refuses context that the caller cannot read. Hub passes back only the citations that the caller can open, and drops a suggestions event that breaks its limits (1 to 4 replies of 1 to 200 characters, no control characters). A chat entry may set an opening (at most 500 characters) and up to 4 suggestions; neither goes to the backend as history, and hubApi stays 0. Architecture context is opt-in on the chat page: the user ticks Share for each new resource. The inspector pane starts with Share on, so it sends the version and selected node until the user turns Share off. No decision records that pane default. Hub reads context only when a request includes it. The UI names the recipient and warns about provider charges and retention. Conversations stay in the browser's memory. Hub stores no conversation and never records message text. Persisted history and autonomous write actions are out of scope. The stream limits of extensionStreams apply."
+      },
+      "extensionStreams": {
+        "node": "extensions",
+        "text": "Streamed replies (ADR 0011, #3819) pass a text/event-stream reply through only to a caller that sends Accept: text/event-stream, and only when the backend replies 200. Chat always streams. Other replies stay buffered. Each extension has three stream limits: max-concurrent-streams (generic proxy, default 8), max-concurrent-chat-streams (chat, its own pool, default 8) and max-concurrent-streams-per-user (in each pool, default 2, and at most the smaller pool size). A full pool or user limit gives 503. A stream closes after stream-idle-timeout-seconds (default 30) without data, and at max-stream-seconds (default 300), even when the backend or the writer stalls. Closing frees the slot and the backend connection. A stream-required call whose backend replies with another 2xx gives 502."
+      },
+      "extensionInspector": {
+        "node": "extensions",
+        "text": "Designer-tab views, detail panels and actions of an architecture or pattern show in the Hub inspector beside the diagram, not in an Extensions tab (#3817, closes proposal #3800, approved and merged). The inspector lists Details first, then the chosen chat (#3988), then each extension's resource views and then its node views. Narrow screens show it as a modal. ?tab=extensions redirects to ?extension=<id>. Full extension screens remain top-level pages. Access checks, audit and the proxy are unchanged. When the layout crosses the mobile breakpoint, the inspector keeps its chosen view, table filters, slot state and an open confirmation. It renders once into a node that the side panel or the dialog holds (#3827, closes the gap raised on #3817). A confirmation shows modally again, on top, with focus on Cancel. A reply that cannot render shows Try again, which loads it again for the same context and sends no write. Form drafts and their targets stay."
+      },
+      "diagramLenses": {
+        "node": "extensions",
+        "text": "A diagram-lens (ADR 0013, #3771) is another picture of the architecture on the Diagram tab. Its GET route, or a hubData POST route, returns a graph (lens.schema.json), and Hub draws it with the notation file in the extension folder (notation.schema.json). The UI builds SVG from that data only; no extension code or markup runs in the browser. Hub checks each notation at start-up. Hub ships only core shapes and edge markers (notations/core.json), served at GET /api/calm/extensions/notations/core. A notation is served at GET /api/calm/extensions/{id}/lenses/{lens}/notation, and the lens schemas at GET /api/calm/extensions/schema/0/{lens|notation}.schema.json; all need sign-in. The Diagram tab lists the lenses (#3749): CALM and JSON first, then the lenses of the enabled extensions. Hub refuses two enabled extensions that declare one lens id, and a lens id of calm or json. The JSON tab is now the json lens, and ?tab=json redirects to it. An extension lens draws the decorator views (#3820, approved and merged). Each lens element shows the decorators of the CALM ids in its calm list, at most 32 ids; an edge names the CALM relationships that it merges or lifts. An element of a detailed architecture has no calm id. A decorated id that no element names is reported as not shown, never moved to another element. The lens polls decorators every 5 seconds while it shows."
+      },
+      "branding": {
+        "node": "server",
+        "text": "Operator branding and navigation come from calm.ui.branding and calm.ui.navigation (#3812, closes proposal #3795, approved and merged). GET /api/calm/ui/config returns them with the caller's identity. Its capabilities section is always present: writable and archive are both false on a read-only Hub and in GitHub mode (#3942). It says what the Hub can do, not what the caller may do. Logos are served at GET /api/calm/ui/branding/logo/{light|dark}, which needs sign-in, and are checked at start-up. Hiding Namespaces or Control domains changes the menu only: routes, deep links and access checks are unchanged."
+      },
+      "githubResourceIds": {
+        "node": "repos",
+        "text": "In GitHub mode a resource id is the filename stem with optional path and variant (merged #3832, part 2 of proposal #3830). The document unique-id is no longer part of identity or search matching. Response ids are strings in every mode (numeric values in MongoDB and standalone). An empty path or variant means none. A missing path or variant still means any, but when several files match, the file with no value for that part wins (#3877). If more than one file remains, the lookup fails closed: a generic 404 on REST, and an error on MCP, never a chosen file. Clients send only the tags they have. Breaking for API clients: SearchResult.id, namespace summary ids and control detail ids are strings. The web app (#3834) uses string ids too. Control requests and links send path and variant from the control's tags, and omit the query for resources with no tags. Search and route loaders for other resource types still omit path and variant, a known gap."
+      },
+      "githubCloneOrigin": {
+        "node": "repos",
+        "text": "Clone origin check (#3993, fixes #3086, approved and merged). A pull sends the service token only when the clone's origin, after insteadOf rules, is exactly the repository configured for the namespace. The fetch goes to that checked URL. Otherwise the namespace is not synced, an error is logged, and the operator must delete its clone. The default clone directory is ${user.home}/.calm-hub/clones. Where user.home is not writable, including the native container image, set CALM_GITHUB_CLONE_DIRECTORY to a directory that only the Hub user can write to; other git settings such as http.sslVerify are not checked. A branch missing on the remote now fails that namespace's sync and keeps the last working tree. A branch that JGit rejects (*, : or empty) still stops the sync of all namespaces until #4005 is fixed."
+      },
+      "conventions": {
+        "node": "conventions",
+        "text": "Conventions (ADR 0019, #3744) are versioned JSON that tools read. Each type is a code constant that names a bundled JSON Schema, and Hub validates each write against it: an unknown type or a body that fails gives 400. Versions are immutable and there is no DELETE. Setting or removing a namespace default needs ADMIN. A read returns the default of the namespace or of its nearest ancestor, with inherited true. If no namespace in the chain sets one, the read returns 204 No Content; an unknown namespace returns 404 (#3745). A default that cannot be read is skipped with a warning. A namespace that holds a convention or a default cannot be deleted. The Mongo indexes need schema version 17. GitHub mode is read only. The bundled c4-mapping schema is a temporary copy of a calm-schema standard that is not yet published."
+      },
+      "namespaceDeletion": {
+        "node": "server",
+        "text": "DELETE /api/calm/namespaces/{namespace} returns 409 Conflict while the namespace holds any content, including narrative documents (knowledge, sad) (#3887, fixes #3886, approved and merged). Deleting a namespace also removes its grants, so documents must go first. Deleting an architecture or pattern also deletes its saved default layout, best-effort (#3921, fixes #3920). A failed cleanup is logged, and the layout check still blocks namespace deletion until the layout is removed."
+      },
+      "writeStamps": {
+        "node": "storage",
+        "text": "Hub stamps each stored header and version with creationDateTime, createdBy, updateDateTime and updatedBy, beside content and never inside it (#3914, part 1 of #3912). createdBy and updatedBy are the caller's principal, the name that UserAccess grants use. In-process writers (migrations, the standalone seeder) run in SystemWrites and record system. A store write with no caller fails. A create sets all four fields. A version overwrite sets only the update fields. A header name or description change, and a version write, set the header's update fields; the header update after a version write is best-effort. Existing records have no fields and there is no migration. Since #3916 (part 3), resource summaries and the MCP list and list-versions tools return them; a version list with ?detail=true gives one object for each version; a version GET sends Last-Modified and its body is unchanged; GET .../versions/{version}/metadata returns them under calm. The metadata PATCH of #2856 is built and leaves these stamps unchanged (see resourceMetadata). In GitHub mode, a version's stamps come from git (#3917): the commit that is the version, with its author (the GitHub login, or the git author name when there is no account) and its author time, which fill both the creation and update fields. A version GET reads them only from the cached history, so it adds no GitHub request; ?detail=true and …/metadata fetch them. Resource lists show no stamps in GitHub mode. ADRs, documents and control configurations have none, and a version from the local clone has none. Conventions and control requirements are stamped. Decorators also carry createdBy and updatedBy (#3915, part 2 of #3912; see decoratorTimestamps)."
+      },
+      "resourceMetadata": {
+        "node": "server",
+        "text": "Each document and version has a metadata resource at .../metadata (#2856, approved and merged in #3936). GET returns status, user and calm. PATCH takes an RFC 7396 merge patch (application/merge-patch+json) and needs the WRITE scope (DOMAIN_WRITE for controls). A caller sets only status (ACTIVE or ARCHIVED; null gives ACTIVE) and user (at most 5 levels, 50 keys a level and 16 KiB; keys match [A-Za-z0-9_-]{1,64}). Any other key, including calm, gives 400. calm holds the write stamps and, for an archived item, archivedDateTime, archivedBy and, for a version, archivedVia. A PATCH cannot set calm. A PATCH leaves the four stamps unchanged and is audited as an UPDATE. A read-only Hub gives 405 and GitHub mode gives 501. A PATCH that keeps losing races gives 409, and the caller may retry. Document and version lists leave out archived items unless ?includeArchived=true (#3937, part of #2856), including the name-based and detail=true lists. Search lists leave them out unless ?includeArchived=true, and so do the namespace and domain counts (#3942). The MCP list and list-versions tools and searchHub leave them out unless includeArchived is true (#3945). A tool that reads one item by id, or lists to find one by name, still sees them. The generated timeline, the architecture timeline lookup and the latest-version routes (flow latest and the name-based latest) pass over archived versions, and an archived timeline is not used, unless includeArchived=true. A document with no other version uses all its versions. A timeline that a person wrote returns its moments as written (#3961). The name-based control routes have no metadata routes (#3947). With includeArchived=true, an archived entry in a document list, a detail=true version list or a search result has \"archived\": true. An entry that is not archived has no such key (#3957). The PATCH depends on resteasy.patchfilter.disabled=true, or RESTEasy passes the GET result to the method instead of the patch."
+      }
+    }
+  },
+  "nodes": [
+    {
+      "unique-id": "browser",
+      "node-type": "webclient",
+      "name": "Hub web app",
+      "description": "The Hub web app shows diagrams, decorator overlays, operator-enabled extension screens and forms, the operator-selected extension chat (also as an inspector pane beside an architecture or pattern), extension views in a side inspector beside the diagram, and extension and organisation logos loaded as data: URLs, never blob: URLs or markup. It lays out extension diagram lenses with ELK in a web worker and lists them in the Diagram tab (#3749). Saved node positions use an internal Hub format, outside the CALM specification."
+    },
+    {
+      "unique-id": "vscode",
+      "node-type": "webclient",
+      "name": "VS Code plugin",
+      "description": "The CALM Canvas VS Code extension reads Hub standards, patterns and controls. It caches them locally per Hub. Its GitHub lookups must send only the tags that are set (#3843)."
+    },
+    {
+      "unique-id": "server",
+      "node-type": "service",
+      "name": "Hub",
+      "description": "Hub runs on Quarkus. Its Java build targets 21 and the project needs Node 26.0.0 or newer."
+    },
+    {
+      "unique-id": "mcp",
+      "node-type": "service",
+      "name": "MCP tools",
+      "description": "The MCP tools are experimental. Their HTTP endpoint is POST /mcp, off unless the operator enables it. With it on, each command of an enabled extension is an ext_<id>_<command> tool (#3712). On a read-only Hub, tools that change data are hidden from tools/list and return an error when called. Decorator writes follow the REST rules. Decorator list tools return architecture-level decorators for a version target, as REST does (decoratorTargets). The list and list-versions tools and searchHub leave out archived items unless includeArchived is true (#3945). getDecoratorHistory reads a history. There is no decorator delete tool. Convention read tools return a convention and the resolved default. Read tools accept the versions their REST endpoints accept: in GitHub mode, commit SHAs (#3761). In GitHub mode, id parameters are strings with optional path and variant, and listings show them. Architecture, pattern, standard, interface and timeline read tools also accept -SNAPSHOT. Create and update tools accept semver only."
+    },
+    {
+      "unique-id": "permissions",
+      "node-type": "service",
+      "name": "Permissions",
+      "description": "Permissions distinguish namespaces from flat control domains. Grants name a user, a group or the wildcard. The usual deployment requires authentication. Reserved decorator types add a writers check after the WRITE check."
+    },
+    {
+      "unique-id": "groups",
+      "node-type": "service",
+      "name": "Group membership",
+      "description": "Decides which candidate groups a user directly belongs to. Built-in providers: none (default) and ldap. A deployment can replace it with its own GroupMembershipResolver bean in source. Defaults: member results cached 5 minutes, non-member 1 minute, user DN 10 minutes. Errors are not cached."
+    },
+    {
+      "unique-id": "ldap",
+      "node-type": "system",
+      "name": "LDAP directory",
+      "description": "Holds the user and group entries that the ldap provider reads. Hub binds with simple or GSSAPI auth and verifies the server host name for TLS. A simple bind needs ldaps:// or StartTLS."
+    },
+    {
+      "unique-id": "personal",
+      "node-type": "service",
+      "name": "Personal namespaces",
+      "description": "Opt-in private namespace for each principal, users.<segment>, through /api/calm/me/namespace. Off in no-auth, read-only and GitHub mode, and unless the root has a wildcard read grant."
+    },
+    {
+      "unique-id": "conventions",
+      "node-type": "service",
+      "name": "Conventions",
+      "description": "Versioned JSON that tools read to process or show CALM documents, one set per convention type. Types are code constants, each naming a bundled JSON Schema that Hub validates writes against. Versions are immutable. A namespace names one default per type, which child namespaces inherit from their nearest ancestor. A namespace that holds a convention or default cannot be deleted. The c4-mapping schema is a temporary copy of an unpublished calm-schema standard (ADR 0019)."
+    },
+    {
+      "unique-id": "storage",
+      "node-type": "service",
+      "name": "Store interfaces",
+      "description": "Store interfaces let Hub choose a backend at runtime. Header and version writes record the caller's principal and time (see writeStamps)."
+    },
+    {
+      "unique-id": "mongo",
+      "node-type": "database",
+      "name": "MongoDB",
+      "description": "MongoDB is the default. The oldest supported version is 5.0: MongoDB 4.4 refuses a $-prefixed key in an update, so it cannot store a decorator that has a $schema."
+    },
+    {
+      "unique-id": "local",
+      "node-type": "database",
+      "name": "Nitrite",
+      "description": "Standalone uses an embedded Nitrite database. The read-only distribution opens a preloaded one without writes. A key with a dot is stored nested. Lists sort document ids as numbers, so paging order changes for ids of 10 and above (#3957)."
+    },
+    {
+      "unique-id": "repos",
+      "node-type": "database",
+      "name": "GitHub registry",
+      "description": "The GitHub registry rebuilds from clones on sync. Each namespace maps to a repository and branch. Clones live in the clone directory, and a pull runs only for the namespace's own repository (githubCloneOrigin). Versions are commit hashes, never latest. Resource ids are the filename stem with optional path and variant, and the unique-id is not part of identity. It treats standards/ and the temporary standard-nodes/ alias as standards. It reads conventions/<type>/*.json as conventions, with default.json as the namespace default, and refuses writes."
+    },
+    {
+      "unique-id": "schemas",
+      "node-type": "system",
+      "name": "Schema packages",
+      "description": "The npm packages supply releases 1.0, 1.1, 1.2 and 1.3."
+    },
+    {
+      "unique-id": "standards",
+      "node-type": "system",
+      "name": "Decorator standards",
+      "description": "Hand-made copies of calm-schema decorator standards, taken from release tags. The npm packages do not include them. Hub bundles them and validates decorator writes against them. Their future source is undecided."
+    },
+    {
+      "unique-id": "extensions",
+      "node-type": "service",
+      "name": "Extensions",
+      "description": "Extension manifests (extension.json) that declare screens, tabs, cards, search providers, chat entries (with an optional opening and suggestions), commands, decorator views, diagram lenses, forms, wizards and an optional logo. Operators install them. Hub also ships two built-in decorator-view manifests, control-evaluation and deployment, which an operator can turn off. Hub validates and lists the enabled ones, and proxies calls to their declared routes (#3707). The Hub web app renders their screens, cards, tables and actions (#3708), their table filters and page sources (#3814), and their decorator overlays (#3709). Resource views, node views and actions show in the inspector beside the diagram (#3817), not in an Extensions tab."
+    },
+    {
+      "unique-id": "identity",
+      "node-type": "service",
+      "name": "Extension identity",
+      "description": "Signs the identity assertion that Hub sends to an extension in place of the user's token (ADR 0010), with the caller's actions on the path namespace for a route with callerPermissions, and publishes the public keys at GET /api/calm/auth/jwks, which is public. Keys come from calm.extensions.identity.*: RSA 2048 bits or more, or P-256; a shared secret is refused. Hub refuses a bearer token with typ calm-ext+jwt in every auth mode. Hub does not start without a signing key when an enabled extension that sends identity has routes. Hub sends it on each proxied extension call, including a form submission (#3707), a search request (#3818) and a chat message (#3819), unless the extension sets send-identity=false (#3771). In proxy-auth mode, a client that reaches Hub directly can set Remote-User, so the subject is only as trusted as the network path."
+    },
+    {
+      "unique-id": "extension-backends",
+      "node-type": "system",
+      "name": "Extension backends",
+      "description": "Operator-run services that serve an extension's declared routes, such as the C4 and ea-layers lens services, search providers and chat services. Each call carries a Hub identity assertion unless send-identity=false, never the caller's token. The backend verifies it with the public keys at GET /api/calm/auth/jwks. A hubData route sends the data that Hub read for the caller, so the backend sees what that caller may read. A chat message sends the conversation and, only when the user shares it, the document that Hub read for that user. An open service (CALM_OPEN_ACCESS) keeps no data and accepts any caller."
+    }
+  ],
+  "relationships": [
+    {
+      "unique-id": "browser-to-server",
+      "description": "The web app uses Hub’s REST API.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "browser"
+          },
+          "destination": {
+            "node": "server"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "vscode-to-server",
+      "description": "The plugin uses Hub's REST API. It signs in through Hub's OIDC login, returns the token to a 127.0.0.1 callback, and keeps one token per Hub URL in VS Code secret storage.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "vscode"
+          },
+          "destination": {
+            "node": "server"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "server-to-permissions",
+      "description": "Hub checks resource permissions on REST requests, and reads the caller's actions for an extension route with callerPermissions.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "server"
+          },
+          "destination": {
+            "node": "permissions"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "server-to-storage",
+      "description": "Hub reads and writes through the stores.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "server"
+          },
+          "destination": {
+            "node": "storage"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "server-to-personal",
+      "description": "Hub serves the personal namespace endpoints.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "server"
+          },
+          "destination": {
+            "node": "personal"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "personal-to-permissions",
+      "description": "Personal namespaces write the owner's admin grant and check the root's wildcard read grant.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "personal"
+          },
+          "destination": {
+            "node": "permissions"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "personal-to-storage",
+      "description": "Personal namespaces create namespaces and grants through the stores, and write the starter architecture through the normal document write path.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "personal"
+          },
+          "destination": {
+            "node": "storage"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "server-to-conventions",
+      "description": "Hub serves the convention endpoints and resolves namespace defaults.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "server"
+          },
+          "destination": {
+            "node": "conventions"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "conventions-to-storage",
+      "description": "Conventions and defaults are stored in Mongo or Nitrite, or read from GitHub clones.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "conventions"
+          },
+          "destination": {
+            "node": "storage"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "mcp-to-storage",
+      "description": "The tools also use the stores. MCP requests do not pass through the REST filters.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "mcp"
+          },
+          "destination": {
+            "node": "storage"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "mcp-to-extensions",
+      "description": "MCP extension tools are registered from the enabled extensions and call their routes through the proxy.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "mcp"
+          },
+          "destination": {
+            "node": "extensions"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "permissions-to-storage",
+      "description": "The permission checker uses stored grants. A grant without a subjectType is a user grant.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "permissions"
+          },
+          "destination": {
+            "node": "storage"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "permissions-to-groups",
+      "description": "The permission checker and search filter add the grants of the user's groups. The checker reads them only after the user's own grants deny.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "permissions"
+          },
+          "destination": {
+            "node": "groups"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "groups-to-ldap",
+      "description": "With provider ldap, membership comes from bulk LDAP searches, one per batch of candidate groups.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "groups"
+          },
+          "destination": {
+            "node": "ldap"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "storage-to-mongo",
+      "description": "In that mode the stores need an external database.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "storage"
+          },
+          "destination": {
+            "node": "mongo"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "storage-to-local",
+      "description": "The same store interfaces work without a database server.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "storage"
+          },
+          "destination": {
+            "node": "local"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "storage-to-repos",
+      "description": "GitHub mode reads the registry without a database. Unsupported writes return 501.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "storage"
+          },
+          "destination": {
+            "node": "repos"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "server-to-schemas",
+      "description": "The Hub build bundles the released schemas with a hand-maintained file index. Hub loads no draft schemas. Decorator writes validate against each release's decorator definition. Generated architecture timelines refer to CALM 1.3.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "server"
+          },
+          "destination": {
+            "node": "schemas"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "server-to-standards",
+      "description": "Hub seeds the standards into finos.calm through the numeric API, and validates decorator writes against the bundled copies. The copies can drift from calm-schema.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "server"
+          },
+          "destination": {
+            "node": "standards"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "server-to-extensions",
+      "description": "Hub loads the manifests at start up and serves the enabled list at GET /api/calm/extensions.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "server"
+          },
+          "destination": {
+            "node": "extensions"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "server-to-identity",
+      "description": "Hub signs the identity assertion and serves the JWKS.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "server"
+          },
+          "destination": {
+            "node": "identity"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "identity-to-extensions",
+      "description": "At start up the signer reads the enabled extensions, to decide whether a signing key is required.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "identity"
+          },
+          "destination": {
+            "node": "extensions"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "server-to-extension-backends",
+      "description": "Hub proxies a declared route call, and a form submission, wizard state read or step save, search request or chat message that Hub builds, to the backend URL. For a hubData route, the body is the data that Hub read, not the caller's body. Redirects are not followed, and the reply type and status are filtered.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "server"
+          },
+          "destination": {
+            "node": "extension-backends"
+          }
+        }
+      }
+    }
+  ]
+}

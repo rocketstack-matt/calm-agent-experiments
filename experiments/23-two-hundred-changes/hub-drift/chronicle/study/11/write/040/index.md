@@ -1,0 +1,103 @@
+# Hub before the next release
+
+Baseline 22 October 2026 (8394ce9158b94e87e80d9cdd61924dd6da892237), updated for integration 040, 8 November (ae174251590fbef79a4a99689f2c76a21605f553).
+
+## Hub web app (browser)
+
+The Hub web app shows diagrams. Saved node positions use an internal Hub format, outside the CALM specification.
+
+- browser → server: The web app uses Hub’s REST API.
+
+- node style (shared with vscode): Node colours travel in node metadata `standard-node-style` (`background`, `text`). The Hub visualiser reads it; the VS Code canvas reads it; its appearance panel and SVG import write it. Old keys `building-block-style` and `fidelity-style` are ignored, so such nodes show default colours; #3550 asked for no compatibility reads (#3587).
+
+## Hub (server)
+
+Hub runs on Quarkus. Its Java build targets 21 and the project needs Node 26.0.0 or newer.
+
+- server → permissions: Hub checks resource permissions on REST requests.
+
+- server → storage: Hub reads and writes through the stores.
+
+- server → schemas: The Hub build bundles the released schemas with a hand-maintained file index. Generated architecture timelines name CALM 1.3 in `$schema`; a test requires this to match the last release in the index (`versions.txt`).
+
+- audit: The REST audit filter records successful and unauthorised or forbidden POST, PUT and DELETE requests after routing. Database audit entries are append-only. No REST endpoint exposes the log.
+
+- identity: Hub builds the served `$id` of each name-based document (`/calm/namespaces/...`) from `CALM_HUB_BASE_URL`, default `http://localhost:8080`. The read-only images instead default to `https://hub.calm.finos.org`, wherever they run, because their seeded documents belong to that Hub; override it at run time (#3461).
+
+- name-based API: `/calm/namespaces/{namespace}/{type}/{name}` maps names to numeric IDs for patterns, architectures, flows, standards, interfaces and timelines (#3631). Writes need a top-level `title` (flows: `name`). There, `-SNAPSHOT` versions are mutable, releases immutable, and publishing a release deletes its snapshot. Numeric-ID timeline endpoints remain: they read snapshots but write only release versions, and deleting a timeline there removes its mapping. CLI and `shared` timeline support is still only planned (#3608).
+
+- architecture timeline: `/api/calm/namespaces/{namespace}/architectures/{id}/timeline` returns a stored timeline whose moments reference the architecture by numeric or mapped path. It reads each timeline’s highest release, or newest snapshot if none, so drafts do not shadow releases. Otherwise Hub generates one.
+
+- implements: To find implementations of a pattern, Hub checks each readable architecture’s $schema when queried. Compare the path to that pattern version, ignoring host and normalising version spellings. A missing pattern version gives 404. Do not infer a match from similar shapes.
+
+- plugin sign-in: Public endpoints `/api/calm/auth/plugin-login` and `/plugin-callback` run OIDC code flow with PKCE for the VS Code extension. State is single-use and cookie-bound. The callback page exchanges the code in the browser and passes the ID token (else access token) to a localhost callback in the query string.
+
+## Hub extensions (design only)
+
+ADRs 0009–0012 (#3579) and 0013–0014 (#3580), for #3396, set out the target design; nothing is built on main (proof of concept on a branch). The approver was “good with all these decisions” on 0009–0012, and approved #3580 after its requested changes were made. All six merged as `Proposed`, which the ADR index defines as still debatable. Neither approvals nor merges show implementation authority.
+
+- runtime: Extensions are external HTTP services behind a Hub JAX-RS proxy; Hub loads no extension code. Only the operator installs them (manifest folders read at start-up, no install API). Built-in features are not extensions; they plug in through CDI.
+- identity: Never forward the user’s token. Hub signs a short-lived, request-bound assertion (`X-Calm-Hub-Identity`, RS256/ES256, public JWKS, operator’s key). Extensions call Hub with their own least-privilege service account; Hub rejects its assertion as a credential. Hub filters search and chat context and results by the user’s read grants; other extensions must filter by `sub` and namespace.
+- proxy: Each route declares a scope (no default), checked with Hub’s permission rules; public read does not make `authenticated` routes anonymous. Read-only Hub allows non-GET only on `readOnly` routes. Pin backend scheme, host and port; match declared paths; no redirects; HTTPS except loopback or operator opt-in; header and content-type allow-lists; sandbox CSP; limits; fail closed. Audit non-`readOnly` calls. Refuse to start with enabled extensions and auth off unless explicitly opted in. MCP must use the same proxy service.
+- contract: One `extension.json` with `routes`, `commands` and `contributes`, referring to routes by id (except `decorator-views`, which needs no route); unknown fields and invalid values stop start-up. Integer `hubApi` versions manifest, assertion and UI context. Backend URL and enablement are Hub configuration, by extension id. `GET /api/calm/extensions` lists enabled extensions without backend URLs.
+- UI (0013): Tiers are (1) `decorator-views`, Hub drawing stored decorators; (2) JSON blocks versioned by `hubApi` (published schema), rendered by Hub; (3) later, a cross-origin sandboxed iframe without `allow-same-origin`, for `screen`/`designer-tab`, never given a token, needing a Hub CSP first. No extension code runs in Hub’s origin, because the OIDC token is in Web Storage; no Module Federation or shared React. `designer-tab` is for computed views; stored results must be decorators. Deployments becomes a decorator view, replacing `DeploymentPanel` (not an extension tab as #3396 proposed). Hub’s `X-Frame-Options: DENY` stays.
+- CLI and MCP (0014): Generic `calm hub extensions list|describe` and `calm hub ext <id> <command>`; no network-generated subcommands, no replacing built-ins; Hub validates input. One MCP tool per command (`ext_<id>_<command>`), through the proxy service, so scope, read-only, audit and limits apply; scope is checked at call time. Commands a read-only Hub cannot run are omitted. Unproven: native-image `ToolManager` registration and caller identity (spike required before acceptance); fallback is static `extensions_list`/`extensions_call`.
+
+## VS Code extension (vscode)
+
+- vscode → server: The extension reads namespaces, Standards, patterns and controls over Hub’s REST API. It signs in through Hub only if `/api/calm/auth/config` reports OIDC enabled. It listens on 127.0.0.1, checks its nonce, and keeps tokens in VS Code secret storage per Hub URL. Its caches under `~/.calm/cache` are also split by Hub; the per-version cache skips `-SNAPSHOT`.
+
+- Standards format: The extension reads node type, name and controls from `nodes[0]`, i.e. a one-node architecture stored as a Standard (temporary exception below).
+
+## MCP tools (mcp)
+
+The MCP tools are experimental. Their HTTP endpoint is POST /mcp, off unless the operator enables it.
+
+- mcp → storage: The tools also use the stores. MCP requests do not pass through the REST filters.
+
+## Permissions (permissions)
+
+Permissions distinguish namespaces from flat control domains. The usual deployment requires authentication.
+
+- permissions → storage: The permission checker uses stored grants.
+
+- read: For a namespace read, check every level including the namespace. A write or admin grant at any ancestor or the namespace itself covers that action. Write includes read. Admin includes both. A deployment can bypass namespace read checks by enabling public read.
+
+- grants: Ordinary namespace creation gives everyone read access there. A named user or the wildcard can receive read or write, but only a named user can be an admin. Global admins bypass the checks. Deleting content requires global admin.
+
+## Store interfaces (storage)
+
+Store interfaces let Hub choose a backend at runtime.
+
+- storage → mongo: In that mode the stores need an external database.
+
+- storage → local: The same store interfaces work without a database server.
+
+- storage → repos: GitHub mode reads the registry without a database. Unsupported writes return 501.
+
+- versions: Both databases now use shared helpers to separate headers from versions for architectures, patterns, flows, standards, interfaces, timelines and decision records. Store semantic versions with dots. Decision revisions stay numeric and their titles are on the headers.
+
+- controls: Control requirements and configurations now use two such helpers. That closes the deferral for controls only. Decorators still share a namespace document and updates overwrite in place. The team agreed to defer the redesign of decorator storage.
+
+## MongoDB (mongo)
+
+MongoDB is the default.
+
+## Nitrite (local)
+
+Standalone uses an embedded Nitrite database. The read-only distribution opens a preloaded one without writes.
+
+- serialization: Nitrite 5 reads back only allow-listed types (its own and JDK), so stores must not write `org.bson` values. Decorator JSON is parsed with Jackson; extended-JSON keys such as `$numberDecimal` stay plain data.
+- upgrade: Writable mode also allows `org.bson.Document`, so nested decorators written by Nitrite 4.5 stay readable. Read-only mode does not; its images are reseeded at build. Older values of other `org.bson` types are not covered.
+
+## GitHub registry (repos)
+
+The GitHub registry rebuilds from clones on sync. Each namespace maps to a repository and branch. Versions are commit hashes, never latest. It treats standards/ and standard-nodes/ as standards; building-blocks/ is no longer an alias. A JSON standard’s same-named `.md` sibling replaces it on local HEAD reads.
+
+- Standards decision: Office Hours (#3052) agreed reusable node definitions are Standards, and a Standard is a JSON Schema, not a node or architecture. The merged code still differs (`standard-nodes/` alias, Markdown, extension’s `nodes[0]` shape). The reviewer of #3376 let this merge for the OSFF NY demonstration only. Clean-up under #3228: the extension reads JSON Schemas; Hub drops the alias and `.md` Standards.
+
+## Schema packages (schemas)
+
+The npm packages supply releases 1.0, 1.1, 1.2 and 1.3. Hub’s schema index lists all four. The Mongo and Nitrite seeds load only these releases; drafts are no longer seeded (#3496, #3510). Seeded patterns, previously still referring to 2025-03 draft definitions, now use 1.3 (#3513). Seeding does not validate documents. Instead, a test in `shared` (#3559, closes #3469) checks Hub’s seeded control requirements and release-schema JSON literals in both seed scripts against their `$schema`; it skips patterns and documents built by jq. The traderx “Add or Update Account” flow still declares 1.2 with old control keys (`control-requirement-url`). This record earlier called it invalid, but the new test selects it and the PR was approved: its validity is unconfirmed (no test result or flow schema checked).
+
+- standards: calm-schema owns the released decorator standards, which these npm packages exclude. Hub’s seed data holds exact, hand-copied deployment, Kubernetes and control-evaluation 1.0 files for `finos.calm`, keeping their calm.finos.org `$id`s. #3240 reports them published there on 26 October. Change them in calm-schema, not here. Copying is interim: future delivery is undecided (#3434).

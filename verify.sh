@@ -21,4 +21,6 @@ check 'Test 19' experiments/19-audit-with-questions/audit-trial 'node admin/veri
 check 'Test 20' experiments/20-recording-from-outside/live 'node verify.mjs'
 check 'Test 21' experiments/21-audit-without-questions/discovery "$sums && node prepare.mjs && node check.mjs && node report.mjs"
 check 'Test 22' experiments/22-plain-paragraphs/note "$sums && node prepare.mjs && node score.mjs --verify && node compare.mjs"
+# Test 23's checksums also list the pull request copies that aren't published here.
+check 'Test 23' experiments/23-two-hundred-changes/hub-drift "grep -v ' ./chronicle/packets/' SHA256SUMS | sha256sum -c --quiet && node chronicle/reconcile.mjs && node chronicle/score.mjs | cmp - chronicle/report.json"
 exit $failed

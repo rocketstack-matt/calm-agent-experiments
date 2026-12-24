@@ -1,0 +1,105 @@
+# Hub before the next release
+
+13 November 2026, after integration 051 (PR #3694, starter architecture in personal namespaces). Source: a4d2a9ca34a22aa181b56a06260845bcebae0d29.
+
+## Hub web app (browser)
+
+The Hub web app shows diagrams. Saved node positions use an internal Hub format, outside the CALM specification.
+
+- browser → server: The web app uses Hub’s REST API.
+
+- decorators: A decorator’s `schema` is optional in the web app’s contract, as `$schema` is in CALM.
+
+## Hub (server)
+
+Hub runs on Quarkus. Its Java build targets 21 and the project needs Node 26.0.0 or newer.
+
+- server → permissions: Hub checks resource permissions on REST requests.
+
+- server → storage: Hub reads and writes through the stores.
+
+- server → schemas: The Hub build bundles the released schemas, 1.0 to 1.3, with a hand-maintained file index. The releases come from the `@finos/calm-schema` npm packages. Seeds load no drafts, and the Hub build and read-only images no longer read or mount `calm/` (#3496). calm.finos.org still serves the 1.0 release candidates and the 2025-03 and 2026-03 drafts until #3240 step 6 finishes. A new release fails the Hub build until versions.txt lists it and it has a files.txt. Generated architecture timelines refer to the last release in versions.txt (CALM 1.3). A test fails when they name another release.
+- seed data: The 16 AI governance control requirements use `control-id` and `description`, and the `mcp-api-pipeline` architecture uses the CALM `controls` object with `requirement-url`, so the seeds validate against their `$schema` (#3559, closes #3469). `shared/src/calm-hub-seed.spec.ts` checks every seed document.
+- seed draft references: The seed flows, architectures and patterns in `init-mongo.js`, `init-nitrite.sh` and the Cypress fixture declare CALM 1.3 (#3510, #3513). No seed refers to the removed 2024-04 or 2024-10 drafts. `calm-hub/k8s/` was removed in #3510, so the repo has no Kubernetes manifests.
+
+- standards: Hub seeds hand-copied decorator standards from calm-schema releases into `finos.calm`: deployment 1.0 (standard id 1, seeded first), Kubernetes 1.0 and control evaluation 1.0. They replace the draft deployment standard, which #3496 deletes. Their calm.finos.org `$id`s resolve since 26 October 2026 (#3240 step 5). This is a stopgap: the source decision (#3434) is open. Seed deployment decorators target architectures only.
+
+- audit: The REST audit filter records successful and unauthorised or forbidden POST, PUT and DELETE requests after routing. Database audit entries are append-only. No REST endpoint exposes the log.
+
+- identity: The `$id` of each name-based document is `CALM_HUB_BASE_URL` plus its path. The default is `http://localhost:8080`. The read-only images set `https://hub.calm.finos.org`, so their seeded documents resolve on that Hub. Override it with `-e CALM_HUB_BASE_URL`. The EC2 host gets the compose value only after `docker compose up -d`; until then it can serve localhost ids.
+
+- implements: To find implementations of a pattern, Hub checks each readable architecture’s $schema when queried. Compare the path to that pattern version, ignoring host and normalising version spellings. A missing pattern version gives 404. Do not infer a match from similar shapes.
+
+- timelines: Timelines use the name-based API too, at `/calm/namespaces/{namespace}/timelines/{name}/versions/{version}`, and accept `-SNAPSHOT` versions. Numeric-ID timeline endpoints still work. `/architectures/{id}/timeline` matches a timeline whose moments reference the architecture by numeric or mapped URL. It reads the latest release, so a snapshot never shadows a release (#3631, first part of #3608).
+
+## Hub extensions (extensions)
+
+Proposed, not built. ADRs 0009–0014 (PRs #3579, #3580) are `Proposed`. The merged code has no extension support. Approval of the proposal does not authorise implementation. The step-0 spike (native JWT signing, `vertx-json-schema` and `ToolManager` in a native image) is not done.
+
+- decision (proposed): An extension is an external HTTP service. Hub loads no extension code. Hub proxies the extension's declared routes behind its own auth, scope checks, read-only rule and audit.
+- install (proposed): Only the operator installs an extension, from manifests in `calm.extensions.dir` read at start up. No API changes extensions at runtime.
+- identity (proposed): Hub never sends the user's token to an extension. Each proxied call carries a 60-second, request-bound assertion (`X-Calm-Hub-Identity`) signed by Hub with RS256 or ES256. HS256 is rejected. Extensions verify it with a public JWKS. An extension calls Hub with its own service account, and Hub rejects the assertion as a credential.
+- proxy (proposed): Each route declares a scope, and Hub fails at start up without one. Hub matches declared routes only, applies the same ancestor rules as the permission checker, pins the backend host and does not follow redirects. Backends use HTTPS, except loopback or an explicit operator setting. Headers are allow-listed. Replies carry `Content-Security-Policy: sandbox`. Hub refuses to start with enabled extensions when auth is off, unless the operator opts in.
+- audit (proposed): A proxied call to a route that is not `readOnly` is audited as entity type `EXTENSION`.
+- manifest (proposed): `extension.json` with `id` (the folder name), integer `hubApi` (0, then 1) and `routes`. Commands and contributions refer to routes by id, except `decorator-views`, which need no route. Unknown fields are errors. The backend URL is configuration, not manifest.
+- registry (proposed): `GET /api/calm/extensions` lists enabled extensions in order, without backend URLs or routes this Hub cannot run. Only a proof of concept on branch `poc/3396-extension-screen` exists.
+- dependencies (proposed): UI, CLI and MCP all call the same proxied route. The MCP handler must call the proxy service, because MCP requests skip the REST filters. The proxy is a JAX-RS resource. `smallrye-jwt-build` and `vertx-json-schema` would become declared dependencies.
+- built-in features (proposed): Built-in features such as validation plug in through a CDI interface, not as extensions.
+- UI (proposed): Three tiers. Decorator views need no extension code and Hub draws stored decorators. Blocks are JSON that Hub renders. A cross-origin iframe tier comes later, without `allow-same-origin`. No extension code runs in Hub's origin, because the OIDC token sits in Web Storage. Module Federation and import maps with shared React are rejected. Deployments becomes a decorator view and `DeploymentPanel` is removed.
+- CLI and MCP (proposed): The CLI uses generic dispatch, `calm hub ext <id> <command>`, not generated subcommands. MCP registers one tool per command, `ext_<id>_<command>`, through the same proxy service. If the native spike fails, two static tools replace them.
+
+## MCP tools (mcp)
+
+The MCP tools are experimental. Their HTTP endpoint is POST /mcp, off unless the operator enables it.
+
+- mcp → storage: The tools also use the stores. MCP requests do not pass through the REST filters.
+- read-only: On a read-only Hub (`calm.readonly=true`), each MCP tool that changes data returns a tool error before the permission check. Each `*Tools` class needs `@ReadOnlyHubGuard`, and a test fails without it (#3699). Read tools still run. `tools/list` still shows the write tools; hiding them is a proposed follow-up, not built.
+- namespaces: While personal namespaces are on, `createNamespace` rejects a direct child of the root. Personal namespaces come only from `PUT /api/calm/me/namespace`.
+
+## Permissions (permissions)
+
+Permissions distinguish namespaces from flat control domains. The usual deployment requires authentication.
+
+- permissions → storage: The permission checker uses stored grants.
+
+- read: For a namespace read, check every level including the namespace. A write or admin grant at any ancestor or the namespace itself covers that action. Write includes read. Admin includes both. A deployment can bypass namespace read checks by enabling public read.
+
+- search: Search returns namespaced results only from readable namespaces, and controls only from readable domains. A result with no owner is skipped when a filter applies. Search and MCP search both pass the readable domains to the store.
+
+- grants: Ordinary namespace creation gives everyone read access there. Personal namespaces are the exception. A named user or the wildcard can receive read or write, but only a named user can be an admin. Global admins bypass the checks. Deleting content requires global admin.
+
+- personal namespaces: Built in #3690 (ADR 0018, `Accepted`), with the Hub UI card in #3692. This supersedes the earlier "not built" status. Off by default (`calm.namespaces.personal.enabled`). Start-up creates the root (`users`) with a `*` read grant. If the root exists without one, start-up logs an error and Hub adds nothing. `PUT /api/calm/me/namespace` creates `users.<segment>`, with an ADMIN grant for the caller and no `*` read. The segment replaces `.`, `@` and `_` with `-`. Other characters give 422. `GET` and `PUT` return 404 unless auth is on, Hub is not read-only or in GitHub mode, and the root has a `*` read grant (checked per request). "Owned" needs an `admin` grant on the namespace itself. ADMIN on the root does not count for ownership, but it gives WRITE and ADMIN, not READ, on each personal namespace. A taken segment gives 409. A namespace with no grants can be claimed only by the principal named in its description. If the owner grant fails, the new namespace is deleted. With public read on, all users can read personal namespaces. `GET` reports a namespace that the caller can claim (no grants, named in its description) as not created (`exists: false, owned: false`), since #3692. Before #3692 it reported it as taken. The CLI (`calm hub whoami`, `calm hub create my-namespace`) is built in #3693. The starter architecture is built in #3694 (approved, merged). After the owner grant, Hub writes `my-architecture` 1.0.0 as the server, through the normal document path, with `$schema` set to the newest bundled release. Its actor is named after the principal. Operators can turn it off with `calm.namespaces.personal.starter-architecture` (default `true`). A failed write logs a warning and the PUT still returns 201, so a namespace can exist without it. A PUT that returns 200 does not write it again. The REST audit filter records only the PUT.
+
+## Store interfaces (storage)
+
+Store interfaces let Hub choose a backend at runtime.
+
+- storage → mongo: In that mode the stores need an external database.
+
+- storage → local: The same store interfaces work without a database server.
+
+- storage → repos: GitHub mode reads the registry without a database. Unsupported writes return 501.
+
+- versions: Both databases now use shared helpers to separate headers from versions for architectures, patterns, flows, standards, interfaces, timelines and decision records. Store semantic versions with dots. Decision revisions stay numeric and their titles are on the headers.
+
+- controls: Control requirements and configurations now use two such helpers. That closes the deferral for controls only. Decorators still share a namespace document and updates overwrite in place. The team agreed to defer the redesign of decorator storage.
+
+## MongoDB (mongo)
+
+MongoDB is the default.
+
+## Nitrite (local)
+
+Standalone uses an embedded Nitrite 5.4.2 database (4.5.0 before #3480). The writable builder allows `org.bson.Document`, so writable files from 4.5.0 keep their decorators. The read-only builder has no such allowance. The read-only distribution opens a preloaded one without writes. The seed script `create_standards` loads every subdirectory of `mongo/standards/finos.calm/` through the numeric API, deployment first. The name-based seed skips those subdirectories.
+
+- seed contract: `init-nitrite.sh` has no `-s, --schema-path` option and no `CALM_SCHEMA_BASE_PATH`. A caller that passes `-s` fails with "Unknown option" (#3496).
+
+- decorator data: Stored values are Nitrite documents, lists and JDK types only. Extended-JSON keys such as `$numberDecimal` are plain data, not converted. Invalid or non-object JSON gives 400.
+
+## GitHub registry (repos)
+
+The GitHub registry rebuilds from clones on sync. Each namespace maps to a repository and branch. Versions are commit hashes, never latest. It treats standards/ and standard-nodes/ as standards. Merged code (4f26674, #3376) replaces the building-blocks/ alias with standard-nodes/, which the VS Code plugin writes to. Files there are one-node architectures, not JSON Schemas. Markdown files are still served as Standards. The agreed decision is only that a reusable node definition is a Standard (#3052). The folder layout is not agreed, and #3228 (open) proposes removing the standard-nodes/ alias and the Markdown Standards.
+
+## Schema packages (schemas)
+
+The npm packages supply releases 1.0 to 1.3. They do not include standards. How Hub gets standards is open (#3434).

@@ -33,7 +33,7 @@ Three of Haiku's eight submissions changed nothing at all. They're still in the 
 
 It doesn't show that the three versions are equivalent. The samples are small and it's one migration.
 
-The note was also a careful one. It names the packages, the files and what each part is responsible for, it was written from decisions we'd already worked out, and the right one was handed over for each step. We didn't test writing a note from scratch, finding it among many others or keeping it right as the system changes.
+The note was also a careful one. It names the packages, the files and what each part is responsible for, it was written from decisions we'd already worked out, and the right one was handed over for each step. We didn't test writing a note from scratch, finding it among many others or keeping it right as the system changes. [Test 23](../23-two-hundred-changes/README.md) is about that last part.
 
 Two agents (W03 and one step of S04) looked at the local commit history when they'd been told not to. It held a single commit, so there was nothing in it to find, and we left them in.
 
@@ -53,4 +53,4 @@ The [original notes](note/README.md) go through every measurement.
 
 ---
 
-[← Test 21](../21-audit-without-questions/README.md) · [All experiments](../../README.md)
+[← Test 21](../21-audit-without-questions/README.md) · [All experiments](../../README.md) · [Test 23 →](../23-two-hundred-changes/README.md)

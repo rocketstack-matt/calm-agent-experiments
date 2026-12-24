@@ -1,0 +1,29 @@
+# Hub before the next release
+
+22 October 2026, before the first integration. Source: 8394ce9158b94e87e80d9cdd61924dd6da892237.
+
+Hub runs on Quarkus. Its Java build targets 21 and the project needs Node 26.0.0 or newer. The Hub web app shows diagrams. Saved node positions use an internal Hub format, outside the CALM specification. The web app uses Hub’s REST API. Hub checks resource permissions on REST requests. The REST audit filter records successful and unauthorised or forbidden POST, PUT and DELETE requests after routing. Database audit entries are append-only. No REST endpoint exposes the log.
+
+The MCP tools are experimental. Their HTTP endpoint is POST /mcp, off unless the operator enables it. The tools also use the stores. MCP requests do not pass through the REST filters.
+
+Permissions distinguish namespaces from flat control domains. The usual deployment requires authentication. The permission checker uses stored grants. For a namespace read, check every level including the namespace. A write or admin grant at any ancestor or the namespace itself covers that action. Write includes read. Admin includes both. A deployment can bypass namespace read checks by enabling public read.
+
+Ordinary namespace creation gives everyone read access there. A named user or the wildcard can receive read or write, but only a named user can be an admin. Global admins bypass the checks. Deleting content requires global admin.
+
+Hub reads and writes through the stores. Store interfaces let Hub choose a backend at runtime. MongoDB is the default. In that mode the stores need an external database. Standalone uses an embedded Nitrite database. The read-only distribution opens a preloaded one without writes. The same store interfaces work without a database server.
+
+The GitHub registry rebuilds from clones on sync. Each namespace maps to a repository and branch. Versions are commit hashes, never latest. It treats standards/ and building-blocks/ as standards. GitHub mode reads the registry without a database. Unsupported writes return 501.
+
+Both databases now use shared helpers to separate headers from versions for architectures, patterns, flows, standards, interfaces, timelines and decision records. Store semantic versions with dots. Decision revisions stay numeric and their titles are on the headers. Control requirements and configurations now use two such helpers. That closes the deferral for controls only. Decorators still share a namespace document and updates overwrite in place. The team agreed to defer the redesign of decorator storage.
+
+The npm packages supply releases 1.0, 1.1 and 1.2. The Hub build bundles the released schemas with a hand-maintained file index. Generated architecture timelines refer to CALM 1.2. To find implementations of a pattern, Hub checks each readable architecture’s $schema when queried. Compare the path to that pattern version, ignoring host and normalising version spellings. A missing pattern version gives 404. Do not infer a match from similar shapes.
+
+24 October 2026, integration 008 (#3437). Source: b142fd9e2ce0cea01fbc4ea142d892364c96e09f.
+
+The npm packages now supply releases 1.0 to 1.3, and Hub’s file index lists and serves 1.3. Hub-generated architecture timelines still refer to 1.2 (`ArchitectureTimelineService.TIMELINE_SCHEMA`), although `calm timeline` in the CLI now writes 1.3. This integration does not give Hub the released deployment standard; how Hub gets standards is still undecided (#3434).
+
+24 October 2026, integration 009 (#3435). Source: 8641908bc71d33a56168bf1e622c6b2d04d7519c. This updates the 008 note on the deployment standard.
+
+Hub’s Nitrite seed (`init-nitrite.sh`) now loads copies of calm-schema’s released decorator standards (deployment and Kubernetes 1.0, control evaluation 1.0) from `calm-hub/mongo/standards/finos.calm/`, no longer from the `calm/draft` copy. Do not edit the copies: release in calm-schema, then copy. They keep their calm.finos.org `$id`, so they are seeded through the numeric standards API, not the name-based one, with deployment first to keep standard id 1. `init-mongo.js` still seeds no standards, although its deployment decorators now name the released deployment standard.
+
+This is an interim arrangement. How Hub gets standards long term is still undecided (#3434). The PR reports that the `$id` URLs return 404 until calm-schema can publish `standards/*`.

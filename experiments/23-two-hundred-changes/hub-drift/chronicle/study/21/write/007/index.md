@@ -1,0 +1,77 @@
+# Hub before the next release
+
+22 October 2026, before the first integration. Source: 8394ce9158b94e87e80d9cdd61924dd6da892237.
+
+## Hub web app (browser)
+
+The Hub web app shows diagrams. Saved node positions use an internal Hub format, outside the CALM specification.
+
+- browser → server: The web app uses Hub’s REST API.
+
+- node links (#3414): Review kept details selection in Hub, not Drawer. The merged code clears selection on navigation and data load, then opens a matching node from the loaded diagram by `?node=<unique-id>` in the hash route only. A missing match opens nothing. Selecting an item with a different ID or closing details removes `node` by replacing the URL, keeping other query parameters and skipping the navigation reset. No REST API or CALM model change.
+
+- browser storage: The existing UI rule requires components to accept injectable `Storage`. The merged details panel defaults to `sessionStorage`, so its width survives reopening in the same browser session without a server write or CALM model change. If writing the preference fails, the new width stays only in the open panel. (#3413)
+
+- presentation mode (#3415): Review kept the injectable storage rule and moved app-wide state to the theme layer. The merged diagram and JSON views share that store. When the graph mounts, `present=1` or `present=0` sets the mode; the hash query takes precedence over the page query. An absent or invalid value leaves the mode unchanged. The setting uses `sessionStorage` so it survives tab switches that drop the query; if storage is unavailable, it still works in memory. No server write, CALM model change or relayout.
+
+## Hub (server)
+
+Hub runs on Quarkus. Its Java build targets 21 and the project needs Node 26.0.0 or newer.
+
+- server → permissions: Hub checks resource permissions on REST requests.
+
+- server → storage: Hub reads and writes through the stores.
+
+- server → schemas: The Hub build bundles the released schemas with a hand-maintained file index. Generated architecture timelines refer to CALM 1.2.
+
+- Agentic SDLC Blueprint (#3429): The Blueprint resolves its pattern and two Standards by `$id` through its own URL mapping, not through Hub. The approved change removes `finos.agentic-sdlc` and those documents from fresh Hub seeds, including the hosted read-only preload; it does not delete existing data. Hub still seeds the SDLC Common Controls domain and its Standard. The name-based pattern API is unchanged.
+
+- audit: The REST audit filter records successful and unauthorised or forbidden POST, PUT and DELETE requests after routing. Database audit entries are append-only. No REST endpoint exposes the log.
+
+- implements: To find implementations of a pattern, Hub checks each readable architecture’s $schema when queried. Compare the path to that pattern version, ignoring host and normalising version spellings. A missing pattern version gives 404. Do not infer a match from similar shapes.
+
+## MCP tools (mcp)
+
+The MCP tools are experimental. Their HTTP endpoint is POST /mcp, off unless the operator enables it.
+
+- mcp → storage: The tools also use the stores. MCP requests do not pass through the REST filters.
+
+## Permissions (permissions)
+
+Permissions distinguish namespaces from flat control domains. The usual deployment requires authentication.
+
+- permissions → storage: The permission checker uses stored grants.
+
+- read: For a namespace read, check every level including the namespace. A write or admin grant at any ancestor or the namespace itself covers that action. Write includes read. Admin includes both. A deployment can bypass namespace read checks by enabling public read.
+
+- grants: Ordinary namespace creation gives everyone read access there. A named user or the wildcard can receive read or write, but only a named user can be an admin. Global admins bypass the checks. Deleting content requires global admin.
+
+## Store interfaces (storage)
+
+Store interfaces let Hub choose a backend at runtime.
+
+- storage → mongo: In that mode the stores need an external database.
+
+- storage → local: The same store interfaces work without a database server.
+
+- storage → repos: GitHub mode reads the registry without a database. Unsupported writes return 501.
+
+- versions: Both databases now use shared helpers to separate headers from versions for architectures, patterns, flows, standards, interfaces, timelines and decision records. Store semantic versions with dots. Decision revisions stay numeric and their titles are on the headers.
+
+- controls: Control requirements and configurations now use two such helpers. That closes the deferral for controls only. Decorators still share a namespace document and updates overwrite in place. The team agreed to defer the redesign of decorator storage.
+
+## MongoDB (mongo)
+
+MongoDB is the default.
+
+## Nitrite (local)
+
+Standalone uses an embedded Nitrite database. The read-only distribution opens a preloaded one without writes.
+
+## GitHub registry (repos)
+
+The GitHub registry rebuilds from clones on sync. Each namespace maps to a repository and branch. Versions are commit hashes, never latest. It treats standards/ and building-blocks/ as standards.
+
+## Schema packages (schemas)
+
+The npm packages supply releases 1.0, 1.1 and 1.2.

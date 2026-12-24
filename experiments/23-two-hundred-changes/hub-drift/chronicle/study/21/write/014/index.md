@@ -1,0 +1,99 @@
+# Hub before the next release
+
+22 October 2026, before the first integration. Source: 8394ce9158b94e87e80d9cdd61924dd6da892237.
+
+## Hub web app (browser)
+
+The Hub web app shows diagrams. Saved node positions use an internal Hub format, outside the CALM specification.
+
+- browser → server: The web app uses Hub’s REST API.
+
+- node links (#3414): Review kept details selection in Hub, not Drawer. The merged code clears selection on navigation and data load, then opens a matching node from the loaded diagram by `?node=<unique-id>` in the hash route only. A missing match opens nothing. Selecting an item with a different ID or closing details removes `node` by replacing the URL, keeping other query parameters and skipping the navigation reset. No REST API or CALM model change.
+
+- browser storage: The existing UI rule requires components to accept injectable `Storage`. The merged details panel defaults to `sessionStorage`, so its width survives reopening in the same browser session without a server write or CALM model change. If writing the preference fails, the new width stays only in the open panel. (#3413)
+
+- presentation mode (#3415): Review kept the injectable storage rule and moved app-wide state to the theme layer. The merged diagram and JSON views share that store. When the graph mounts, `present=1` or `present=0` sets the mode; the hash query takes precedence over the page query. An absent or invalid value leaves the mode unchanged. The setting uses `sessionStorage` so it survives tab switches that drop the query; if storage is unavailable, it still works in memory. No server write, CALM model change or relayout.
+
+- decorator contract (#3440): The approved change makes the visualizer's `Decorator.schema` optional, matching CALM's optional `$schema`.
+
+- control evaluations (#3451): The approved change lets the browser display recorded results from the calm-schema control evaluation 1.0 Standard; it does not evaluate controls or depend on Hub seeding the Standard. The merged service reads the existing decorator values endpoint with `type=control-evaluation` and an exact architecture-version target (resolve slugs to numeric IDs and use hyphens in the version path). No REST API, CALM model or storage change. The evaluation fetch rejects on failure rather than returning an empty list; the generic decorator fetch still returns an empty list on failure.
+
+  Drawer polls only for Hub architecture versions, not dropped files or patterns. It polls every 5 seconds while visible and refreshes on return to the tab. It keeps the last results on failure, backs off to 30-second polling after three consecutive failures, and clears results on version change and ignores late responses from the previous version. The Evaluations tab lists the returned results newest first.
+
+  Review required selection of the latest valid result per source element and control before folding containment relationships into their drawn container. The merged diagram does that and deduplicates by decorator ID, so a newer result on another source cannot hide a failure. `not-met` takes precedence over `met`; a latest `not-applicable` supersedes older results for that pair but adds no badge. The separate decision overlay was not part of this merge.
+
+## Hub (server)
+
+Hub runs on Quarkus. Its Java build targets 21 and the project needs Node 26.0.0 or newer.
+
+- server → permissions: Hub checks resource permissions on REST requests.
+
+- server → storage: Hub reads and writes through the stores.
+
+- document identity (#3450): Hub drops the supplied `$id` when storing name-based documents and reconstructs it on read from `calm.hub.base-url`, which defaults to `http://localhost:8080`. Domain-control documents keep their stored `$id`. The approved EC2 change sets `CALM_HUB_BASE_URL` to `https://hub.calm.finos.org` by default, with a `.env` override for other public hosts. The merged configuration does not establish that the live instance has picked it up.
+
+- server → schemas (#3437, #3468): The build bundles npm releases CALM 1.0 through 1.3 with a hand-maintained version and file index; GitHub mode serves that classpath bundle. The approved partial retirement removes 1.0-rc1, 1.0-rc2 and draft 2025-03 from the repository and fresh MongoDB, standalone Nitrite and read-only preloads. The merged seed scripts load releases only from the npm copy (`CALM_RELEASE_SCHEMA_PATH`) and still load draft 2026-03 from `CALM_SCHEMA_BASE_PATH/draft`. They do not purge existing schema records or migrate existing documents.
+
+- Seed validation (#3468, #3469): Fresh seeds declare CALM 1.3 for TraderX and the affected AI governance documents. Seeding does not guarantee schema validity: changing `$schema` did not fix the already-invalid 16 AI governance control requirements or the v2 architecture.
+
+- architecture timelines (#3440): The approved change aligns generated timelines with the latest bundled CALM release. The merged service sets `$schema` to the 1.3 timeline URL for implied timelines; a test checks the constant against the last release in `versions.txt`. Stored explicit timelines still take precedence and are returned unchanged.
+
+- Agentic SDLC Blueprint (#3429): The Blueprint resolves its pattern and two Standards by `$id` through its own URL mapping, not through Hub. The approved change removes `finos.agentic-sdlc` and those documents from fresh Hub seeds, including the hosted read-only preload; it does not delete existing data. Hub still seeds the SDLC Common Controls domain and its Standard. The name-based pattern API is unchanged.
+
+- audit: The REST audit filter records successful and unauthorised or forbidden POST, PUT and DELETE requests after routing. Database audit entries are append-only. No REST endpoint exposes the log.
+
+- implements: To find implementations of a pattern, Hub checks each readable architecture’s $schema when queried. Compare the path to that pattern version, ignoring host and normalising version spellings. A missing pattern version gives 404. Do not infer a match from similar shapes.
+
+## MCP tools (mcp)
+
+The MCP tools are experimental. Their HTTP endpoint is POST /mcp, off unless the operator enables it.
+
+- mcp → storage: The tools also use the stores. MCP requests do not pass through the REST filters.
+
+## Permissions (permissions)
+
+Permissions distinguish namespaces from flat control domains. The usual deployment requires authentication.
+
+- permissions → storage: The permission checker uses stored grants.
+
+- read: For a namespace read, check every level including the namespace. A write or admin grant at any ancestor or the namespace itself covers that action. Write includes read. Admin includes both. A deployment can bypass namespace read checks by enabling public read.
+
+- grants: Ordinary namespace creation gives everyone read access there. A named user or the wildcard can receive read or write, but only a named user can be an admin. Global admins bypass the checks. Deleting content requires global admin.
+
+## Store interfaces (storage)
+
+Store interfaces let Hub choose a backend at runtime.
+
+- storage → mongo: In that mode the stores need an external database.
+
+- storage → local: The same store interfaces work without a database server.
+
+- storage → repos: GitHub mode reads the registry without a database. Unsupported writes return 501.
+
+- versions: Both databases now use shared helpers to separate headers from versions for architectures, patterns, flows, standards, interfaces, timelines and decision records. Store semantic versions with dots. Decision revisions stay numeric and their titles are on the headers.
+
+- controls: Control requirements and configurations now use two such helpers. That closes the deferral for controls only. Decorators still share a namespace document and updates overwrite in place. The team agreed to defer the redesign of decorator storage.
+
+## MongoDB (mongo)
+
+MongoDB is the default.
+
+- Decorator seeds (#3435): Mongo's init script does not seed the standards. On a fresh seed, deployment decorators point to the canonical 1.0 standard and target architectures only; observability has no standard `$schema`. Existing decorators are not rewritten.
+
+## Nitrite (local)
+
+Standalone uses an embedded Nitrite database. The read-only distribution opens a preloaded one without writes.
+
+- Decorator standards (#3435): The approved interim approach vendors the calm-schema releases, not the 2026-03 draft. Standalone and read-only preload use local copies of deployment, Kubernetes and control evaluation 1.0. The seeder posts them to the numeric standards API in `finos.calm`, preserving their external `$id`s and seeding deployment first to keep ID 1. The name-based seed still reads only top-level files and requires Hub `$id`s.
+
+## GitHub registry (repos)
+
+The GitHub registry rebuilds from clones on sync. Each namespace maps to a repository and branch. Versions are commit hashes, never latest. It treats standards/ and building-blocks/ as standards.
+
+## Schema packages (schemas)
+
+The npm packages supply releases 1.0 through 1.3. The latest package and the 1.3 alias both pin 1.3.0. The CLI generates timelines with the latest bundled release, now 1.3.
+
+- Publication boundary (#3240, #3468): calm-schema alone publishes releases and interfaces to `calm.finos.org`. The site still serves the retired 1.0 RC and 2025-03 draft URLs; the merge did not remove them. Draft 2025-03 removal is deferred until hosted Hub is redeployed with the new seed. RC URL removal remains blocked.
+
+- Decorator standards: calm-schema owns and versions them separately from the schema npm package, which does not contain them. Deployment and control evaluation 1.0 extend the CALM 1.3 decorator; Kubernetes 1.0 extends deployment 1.0. The canonical `calm.finos.org/standards/` URLs are not yet published; serving copies in Hub does not make those URLs resolve. #3434 remains open for publication and long-term Hub sourcing.

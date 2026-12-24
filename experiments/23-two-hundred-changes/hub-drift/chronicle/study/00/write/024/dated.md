@@ -1,0 +1,73 @@
+# Hub before the next release
+
+22 October 2026, before the first integration. Source: 8394ce9158b94e87e80d9cdd61924dd6da892237.
+
+Hub runs on Quarkus. Its Java build targets 21 and the project needs Node 26.0.0 or newer. The Hub web app shows diagrams. Saved node positions use an internal Hub format, outside the CALM specification. The web app uses Hub’s REST API. Hub checks resource permissions on REST requests. The REST audit filter records successful and unauthorised or forbidden POST, PUT and DELETE requests after routing. Database audit entries are append-only. No REST endpoint exposes the log.
+
+The MCP tools are experimental. Their HTTP endpoint is POST /mcp, off unless the operator enables it. The tools also use the stores. MCP requests do not pass through the REST filters.
+
+Permissions distinguish namespaces from flat control domains. The usual deployment requires authentication. The permission checker uses stored grants. For a namespace read, check every level including the namespace. A write or admin grant at any ancestor or the namespace itself covers that action. Write includes read. Admin includes both. A deployment can bypass namespace read checks by enabling public read.
+
+Ordinary namespace creation gives everyone read access there. A named user or the wildcard can receive read or write, but only a named user can be an admin. Global admins bypass the checks. Deleting content requires global admin.
+
+Hub reads and writes through the stores. Store interfaces let Hub choose a backend at runtime. MongoDB is the default. In that mode the stores need an external database. Standalone uses an embedded Nitrite database. The read-only distribution opens a preloaded one without writes. The same store interfaces work without a database server.
+
+The GitHub registry rebuilds from clones on sync. Each namespace maps to a repository and branch. Versions are commit hashes, never latest. It treats standards/ and building-blocks/ as standards. GitHub mode reads the registry without a database. Unsupported writes return 501.
+
+Both databases now use shared helpers to separate headers from versions for architectures, patterns, flows, standards, interfaces, timelines and decision records. Store semantic versions with dots. Decision revisions stay numeric and their titles are on the headers. Control requirements and configurations now use two such helpers. That closes the deferral for controls only. Decorators still share a namespace document and updates overwrite in place. The team agreed to defer the redesign of decorator storage.
+
+The npm packages supply releases 1.0, 1.1 and 1.2. The Hub build bundles the released schemas with a hand-maintained file index. Generated architecture timelines refer to CALM 1.2. To find implementations of a pattern, Hub checks each readable architecture’s $schema when queried. Compare the path to that pattern version, ignoring host and normalising version spellings. A missing pattern version gives 404. Do not infer a match from similar shapes.
+
+## Correction, 24 October 2026
+
+Source: b142fd9e2ce0cea01fbc4ea142d892364c96e09f (PR #3437, approved by markscott-ms). The npm packages now supply releases 1.0, 1.1, 1.2 and 1.3. The Hub build bundles 1.3 as well, through `versions.txt` and `1.3/files.txt`, and Hub serves the 1.3 schema. The statement above about releases 1.0 to 1.2 applies only before this change. The other constraints above are unchanged.
+
+## Team note, 24 October 2026
+
+Source: 8641908bc71d33a56168bf1e622c6b2d04d7519c (PR #3435, approved by markscott-ms, part of step 5 of #3240).
+
+- CALM Hub seeds the released decorator standards in `finos.calm`: `deployment/` (deployment and Kubernetes, tag `standard-deployment-v1.0`) and `control-evaluation/` (tag `standard-control-evaluation-v1.0`). The files are byte-identical to their tags. This supersedes the seed that read `calm/draft/2026-03`.
+- `create_standards` seeds each subdirectory through the numeric API. `deployment/` is first, so the deployment standard keeps id 1. The name-based seed does not read subdirectories.
+- Seed decorators name the released standards. `finos-pattern-1-deployment` is removed. The observability decorator has no `$schema`.
+- The standard `$id` URLs return 404 until calm-schema publishes `standards/*`. The calm-schema credentials cannot write there (P1).
+- The copies in `mongo/standards/` are a temporary manual exception. How CALM Hub gets standards later is open in #3434. That proposal has no approval, so it does not authorise a change.
+- Read-only images copy all of `mongo/standards/`.
+
+## Correction, 24 October 2026 (timelines)
+
+Source: b19d99b0fe97af4ab57a205d36be02a3f9a15519 (PR #3440, approved by markscott-ms). Generated architecture timelines refer to CALM 1.3. The statement above that they refer to CALM 1.2 applies only before this change. A Hub test requires `TIMELINE_SCHEMA` to name the last release in `versions.txt`. In the Hub UI, a decorator's `schema` is optional. The other constraints above are unchanged.
+
+## Team note, 25 October 2026
+
+Source: 4dabad5e9242f09a419bf0ad8f6aae54ab5bbef2 (PR #3468, approved by markscott-ms, partial step 6 of #3240).
+
+- Hub no longer seeds or serves the release candidates `1.0-rc1` and `1.0-rc2`, or the draft `2025-03`. `/calm/schemas` lists releases 1.0 to 1.3 and draft `2026-03`. A document that declares a removed schema does not resolve in Hub.
+- Step 6 is partial. Draft `2026-03` stays until #3464 merges. calm.finos.org still serves the removed schemas until a later step.
+- The other constraints above are unchanged.
+
+## Team note, 25 October 2026 (served `$id`)
+
+Source: f241413b9b8c8d55ad3e5fa2388d5cb47eb17c77 (PR #3461, approved by markscott-ms, fixes #3445).
+
+- The read-only images set `CALM_HUB_BASE_URL=https://hub.calm.finos.org`. They serve the `$id` of each name-based document under that base. An operator can set another base with `-e CALM_HUB_BASE_URL=<url>` when they run the image.
+- Other images keep the default `http://localhost:8080`. The EC2 compose file sets the same base, but it takes effect only when someone runs `docker compose up -d` on the host. The image setting is the control.
+- The other constraints above are unchanged.
+
+## Correction, 26 October 2026
+
+Source: 4f26674bb71eebd1bc2d055e3930694a296d35cc (merge of PR #3376, reviewed by markscott-ms and rocketstack-matt).
+
+- GitHub mode treats `standard-nodes/`, not `building-blocks/`, as Standards. Files in `building-blocks/` are no longer read as Standards. The statement above that GitHub mode treats `standards/` and `building-blocks/` as Standards applies only before this change.
+- GitHub mode still serves `.md` files as Standards. Removing that and the `standard-nodes/` alias is open in #3228. That proposal is not approved as a decision here, so the alias and the `.md` Standards stay until a later change.
+- The other constraints above are unchanged.
+
+## Team note, 26 October 2026
+
+Source: 732edbf02e193618bf0c22d95db2c016f255c1bd (PR #3496, approved by markscott-ms, step 6 of #3240).
+
+- Hub no longer loads or serves draft `2026-03`. `/calm/schemas` lists releases 1.0 to 1.3 only. A document that declares a removed schema does not resolve in Hub. This supersedes the 25 October note that listed draft `2026-03`.
+- The Mongo and Nitrite seeds and the read-only image builds no longer read `calm/`. `CALM_SCHEMA_BASE_PATH` is removed. The released schemas come only from `target/calm-schemas/release`.
+- `init-nitrite.sh` no longer accepts `-s, --schema-path`. A caller that passes it gets "Unknown option".
+- The standard `$id` URLs are live. calm-schema published `standards/*` on 26 October 2026 (status of #3240). The 24 October note that they return 404 is out of date.
+- Known gap, not changed here: #3495 is open. Some seed documents and one Cypress fixture still name the removed 2024-04 and 2024-10 drafts, so they do not validate.
+- The other constraints above are unchanged.
