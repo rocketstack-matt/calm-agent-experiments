@@ -55,7 +55,7 @@ If you only read four, I'd start with [13](experiments/13-canvas-migration/READM
 | Brief only | The task and the repository, with its normal contributor guides and no design |
 | Indexed prose | An architecture model written in Markdown, with component IDs, a list of connections and numbered rules |
 | Plain paragraphs | The same decisions as ordinary Markdown text, with no IDs, index or numbered rules. Test 22 only |
-| Dated notes | Ordinary Markdown notes, with a new one added for each change and the old ones kept |
+| Dated notes | Ordinary Markdown notes, added to when something changes, with the old ones kept |
 | CALM | The same components, connections and rules as CALM JSON |
 | Guided | Had the design, in any format |
 | Haiku, Sonnet, Sol | Claude Haiku 5.5, Claude Sonnet 5.6 and GPT-6.2 Sol. The reviewers in test 19 were GPT-6.1 Sol |
