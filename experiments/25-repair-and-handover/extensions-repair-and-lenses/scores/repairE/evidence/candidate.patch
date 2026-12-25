@@ -1,0 +1,394 @@
+diff --git a/calm-hub-ui/src/extensions/extensions.test.tsx b/calm-hub-ui/src/extensions/extensions.test.tsx
+index a01e4aa..335d586 100644
+--- a/calm-hub-ui/src/extensions/extensions.test.tsx
++++ b/calm-hub-ui/src/extensions/extensions.test.tsx
+@@ -234,6 +234,39 @@ describe('element details', () => {
+     });
+ });
+ 
++describe('failure isolation', () => {
++    it.each([
++        ['the call fails', () => Promise.reject(new Error('Broken slot'))],
++        ['the reply is for another Hub', () => Promise.resolve({ hubApi: 1, blocks: [] })],
++        ['a known block cannot be drawn', () => Promise.resolve(doc({ type: 'table', columns: ['a'], rows: 'none' }))],
++    ])('fails only the contribution when %s', async (_, broken) => {
++        const two: ExtensionManifest = {
++            ...tracker,
++            routes: [
++                { id: 'good', method: 'GET', path: '/good', scope: 'authenticated' },
++                { id: 'broken', method: 'GET', path: '/broken', scope: 'authenticated' },
++            ],
++            contributes: {
++                'designer-tab': [{ id: 'good', title: 'Good', route: 'good' }, { id: 'broken', title: 'Broken', route: 'broken' }],
++            },
++        };
++        call.mockImplementation((_method: string, url: string) =>
++            url.includes('/broken') ? broken() : Promise.resolve(doc({ type: 'markdown', text: 'Still here' }))
++        );
++        render(
++            <ExtensionsContext.Provider value={{ manifests: [two], views: [] }}>
++                <ResourceExtensions resource={resource} />
++            </ExtensionsContext.Provider>
++        );
++
++        await userEvent.click(screen.getByRole('button', { name: /Broken/ }));
++        await userEvent.click(screen.getByRole('button', { name: /Good/ }));
++
++        expect(await screen.findByText('Still here')).toBeInTheDocument();
++        expect(screen.getAllByRole('alert')).toHaveLength(1);
++    });
++});
++
+ describe('discovery', () => {
+     function Views() {
+         return <p>{useExtensions().views.map((v) => v.extensionId).join()}</p>;
+@@ -246,10 +279,10 @@ describe('discovery', () => {
+         expect(screen.getByText('control-evaluation,deployment')).toBeInTheDocument();
+     });
+ 
+-    it('takes the views from the catalogue', async () => {
++    it('drops the built-in views once the catalogue no longer lists them, as when they are disabled', async () => {
+         const service = { fetchExtensions: () => Promise.resolve([tracker]), call } as unknown as ExtensionService;
+         render(<ExtensionsProvider service={service}><Views /></ExtensionsProvider>);
+-        await waitFor(() => expect(screen.getByRole('paragraph')).toHaveTextContent(''));
++        await waitFor(() => expect(screen.getByRole('paragraph')).toBeEmptyDOMElement());
+     });
+ });
+ 
+diff --git a/calm-hub/src/main/java/org/finos/calm/mcp/tools/DecoratorTools.java b/calm-hub/src/main/java/org/finos/calm/mcp/tools/DecoratorTools.java
+index a45615a..103a73b 100644
+--- a/calm-hub/src/main/java/org/finos/calm/mcp/tools/DecoratorTools.java
++++ b/calm-hub/src/main/java/org/finos/calm/mcp/tools/DecoratorTools.java
+@@ -9,6 +9,7 @@ import jakarta.enterprise.context.ApplicationScoped;
+ import jakarta.inject.Inject;
+ import jakarta.json.bind.Jsonb;
+ import jakarta.json.bind.JsonbBuilder;
++import org.bson.json.JsonParseException;
+ import org.eclipse.microprofile.config.inject.ConfigProperty;
+ import org.finos.calm.domain.Decorator;
+ import org.finos.calm.domain.ValueWrapper;
+@@ -186,6 +187,8 @@ public class DecoratorTools {
+             return ToolResponse.success("Decorator created successfully with ID: " + id);
+         } catch (DecoratorRejectedException e) {
+             return rejected(e);
++        } catch (JsonParseException e) {
++            return ToolResponse.error("Error: " + e.getMessage());
+         } catch (NamespaceNotFoundException e) {
+             logger.warn("Namespace not found [{}]", namespace, e);
+             return ToolResponse.error("Error: Namespace '" + namespace + "' not found.");
+@@ -233,6 +236,8 @@ public class DecoratorTools {
+             return ToolResponse.error("Error: Decorator " + decoratorId + " not found in namespace '" + namespace + "'.");
+         } catch (DecoratorRejectedException e) {
+             return rejected(e);
++        } catch (JsonParseException e) {
++            return ToolResponse.error("Error: " + e.getMessage());
+         } catch (DecoratorConflictException e) {
+             return ToolResponse.error("Error (409): " + e.getMessage());
+         }
+diff --git a/calm-hub/src/main/java/org/finos/calm/store/mongo/MongoDecoratorStore.java b/calm-hub/src/main/java/org/finos/calm/store/mongo/MongoDecoratorStore.java
+index 4225133..6054374 100644
+--- a/calm-hub/src/main/java/org/finos/calm/store/mongo/MongoDecoratorStore.java
++++ b/calm-hub/src/main/java/org/finos/calm/store/mongo/MongoDecoratorStore.java
+@@ -312,15 +312,22 @@ public class MongoDecoratorStore implements DecoratorStore {
+             return list.stream().map(MongoDecoratorStore::toBsonValue).toList();
+         }
+         if (value instanceof BigInteger number) {
+-            try {
+-                return new Decimal128(new BigDecimal(number));
+-            } catch (NumberFormatException e) {
+-                throw new JsonParseException("Number is too large to store");
+-            }
++            return toDecimal128(new BigDecimal(number));
++        }
++        if (value instanceof BigDecimal number) {
++            return toDecimal128(number);
+         }
+         return value;
+     }
+ 
++    private static Decimal128 toDecimal128(BigDecimal number) {
++        try {
++            return new Decimal128(number);
++        } catch (NumberFormatException e) {
++            throw new JsonParseException("Number is too large or too precise to store");
++        }
++    }
++
+     /**
+      * Fetches the namespace document from MongoDB
+      */
+diff --git a/calm-hub/src/main/java/org/finos/calm/store/util/DecoratorJson.java b/calm-hub/src/main/java/org/finos/calm/store/util/DecoratorJson.java
+index dc178ce..09508ec 100644
+--- a/calm-hub/src/main/java/org/finos/calm/store/util/DecoratorJson.java
++++ b/calm-hub/src/main/java/org/finos/calm/store/util/DecoratorJson.java
+@@ -5,9 +5,12 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
+ import com.fasterxml.jackson.databind.ObjectMapper;
+ import org.bson.json.JsonParseException;
+ 
++import java.math.BigDecimal;
+ import java.time.Instant;
+ import java.time.ZoneOffset;
+ import java.time.format.DateTimeFormatter;
++import java.util.LinkedHashMap;
++import java.util.List;
+ import java.util.Map;
+ 
+ /**
+@@ -17,7 +20,8 @@ public final class DecoratorJson {
+ 
+     // Jackson gives only JDK types and keeps extended-JSON keys such as $numberDecimal as plain data.
+     private static final ObjectMapper MAPPER = new ObjectMapper()
+-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
++            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
++            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+     private static final DateTimeFormatter MILLIS =
+             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
+ 
+@@ -32,11 +36,32 @@ public final class DecoratorJson {
+             throw new JsonParseException(e.getOriginalMessage());
+         }
+         if (value instanceof Map<?, ?> map) {
+-            return map;
++            return (Map<?, ?>) narrow(map);
+         }
+         throw new JsonParseException("Decorator JSON must be an object");
+     }
+ 
++    // A decimal becomes a double only when that loses nothing. Otherwise it would be rounded, or become an
++    // infinity that no response can carry.
++    private static Object narrow(Object value) {
++        if (value instanceof BigDecimal decimal) {
++            double narrowed = decimal.doubleValue();
++            if (Double.isFinite(narrowed) && BigDecimal.valueOf(narrowed).compareTo(decimal) == 0) {
++                return narrowed;
++            }
++            return decimal;
++        }
++        if (value instanceof Map<?, ?> map) {
++            Map<Object, Object> copy = new LinkedHashMap<>();
++            map.forEach((key, entry) -> copy.put(key, narrow(entry)));
++            return copy;
++        }
++        if (value instanceof List<?> list) {
++            return list.stream().map(DecoratorJson::narrow).toList();
++        }
++        return value;
++    }
++
+     /** UTC with exactly three fraction digits, or null for a record that predates timestamps. */
+     public static String format(Instant instant) {
+         return instant == null ? null : MILLIS.format(instant);
+diff --git a/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestDecoratorToolsShould.java b/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestDecoratorToolsShould.java
+index 5ccf5d4..1f654ac 100644
+--- a/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestDecoratorToolsShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/mcp/tools/TestDecoratorToolsShould.java
+@@ -465,6 +465,13 @@ class TestDecoratorToolsShould {
+                 .when(decoratorStore).updateDecorator(eq("workshop"), eq(1), anyString());
+         assertThat(text(decoratorTools.updateDecorator("workshop", 1, "{}")), containsString("409"));
+ 
++        org.mockito.Mockito.doThrow(new org.bson.json.JsonParseException("Number is too large or too precise to store"))
++                .when(decoratorStore).updateDecorator(eq("workshop"), eq(2), anyString());
++        org.mockito.Mockito.doThrow(new org.bson.json.JsonParseException("Number is too large or too precise to store"))
++                .when(decoratorStore).createDecorator(eq("workshop"), eq("{}"));
++        assertThat(text(decoratorTools.updateDecorator("workshop", 2, "{}")), containsString("too precise"));
++        assertThat(text(decoratorTools.createDecorator("workshop", "{}")), containsString("too precise"));
++
+         System.setProperty("calm.decorators.reserved.\"sealed\".writers", "nobody");
+         try {
+             assertThat(text(decoratorTools.createDecorator("workshop", "{\"type\":\"sealed\"}")),
+diff --git a/calm-hub/src/test/java/org/finos/calm/store/mongo/TestMongoDecoratorStoreShould.java b/calm-hub/src/test/java/org/finos/calm/store/mongo/TestMongoDecoratorStoreShould.java
+index dadf313..a93d502 100644
+--- a/calm-hub/src/test/java/org/finos/calm/store/mongo/TestMongoDecoratorStoreShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/store/mongo/TestMongoDecoratorStoreShould.java
+@@ -3,6 +3,7 @@ package org.finos.calm.store.mongo;
+ import com.mongodb.MongoWriteException;
+ import com.mongodb.ServerAddress;
+ import com.mongodb.WriteError;
++import com.mongodb.MongoClientSettings;
+ import com.mongodb.client.FindIterable;
+ import com.mongodb.client.MongoCollection;
+ import com.mongodb.client.MongoDatabase;
+@@ -18,6 +19,7 @@ import org.finos.calm.domain.exception.NamespaceNotFoundException;
+ import org.junit.jupiter.api.BeforeEach;
+ import org.junit.jupiter.api.Test;
+ import org.junit.jupiter.api.extension.ExtendWith;
++import org.mockito.ArgumentCaptor;
+ import org.mockito.Mock;
+ import org.mockito.junit.jupiter.MockitoExtension;
+ 
+@@ -30,6 +32,7 @@ import java.util.Optional;
+ import static org.junit.jupiter.api.Assertions.assertEquals;
+ import static org.junit.jupiter.api.Assertions.assertFalse;
+ import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertNull;
+ import static org.junit.jupiter.api.Assertions.assertThrows;
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+ import static org.mockito.ArgumentMatchers.any;
+@@ -753,6 +756,35 @@ class TestMongoDecoratorStoreShould {
+         assertThrows(DecoratorNotFoundException.class, () -> decoratorStore.getDecoratorHistory("finos", 9));
+     }
+ 
++    @Test
++    void should_read_a_record_that_predates_timestamps_without_inventing_them() throws Exception {
++        when(namespaceStore.namespaceExists("finos")).thenReturn(true);
++        stubNamespaceDocument(namespaceDocument(entry(1, "a")));
++
++        Decorator legacy = decoratorStore.getDecoratorById("finos", 1).orElseThrow();
++
++        assertNull(legacy.getCreationDateTime());
++        assertNull(legacy.getUpdateDateTime());
++    }
++
++    @Test
++    void should_store_decimals_that_a_double_cannot_hold_as_decimal128() throws Exception {
++        when(namespaceStore.namespaceExists("finos")).thenReturn(true);
++        stubWrite(1);
++        ArgumentCaptor<Bson> update = ArgumentCaptor.forClass(Bson.class);
++
++        decoratorStore.updateDecorator("finos", 1, "{\"data\": [0.1000000000000000000001, 1e400, 1.5]}");
++
++        verify(decoratorCollection).updateOne(any(Bson.class), update.capture());
++        String written = update.getValue().toBsonDocument(Document.class,
++                MongoClientSettings.getDefaultCodecRegistry()).toJson();
++        assertTrue(written.contains("\"0.1000000000000000000001\""), written);
++        assertTrue(written.contains("\"1E+400\""), written);
++        assertTrue(written.contains("1.5"), written);
++        assertThrows(JsonParseException.class, () -> decoratorStore.updateDecorator("finos", 1,
++                "{\"data\": 0.10000000000000000000000000000000000000001}"));
++    }
++
+     @Test
+     void should_keep_extended_json_keys_and_large_integers_as_data() throws Exception {
+         when(namespaceStore.namespaceExists("finos")).thenReturn(true);
+diff --git a/calm-hub/src/test/java/org/finos/calm/store/nitrite/TestNitriteDecoratorStorePersistenceShould.java b/calm-hub/src/test/java/org/finos/calm/store/nitrite/TestNitriteDecoratorStorePersistenceShould.java
+index 649965e..a4a0082 100644
+--- a/calm-hub/src/test/java/org/finos/calm/store/nitrite/TestNitriteDecoratorStorePersistenceShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/store/nitrite/TestNitriteDecoratorStorePersistenceShould.java
+@@ -2,15 +2,30 @@ package org.finos.calm.store.nitrite;
+ 
+ import static org.hamcrest.MatcherAssert.assertThat;
+ import static org.hamcrest.Matchers.is;
++import static org.hamcrest.Matchers.notNullValue;
++import static org.hamcrest.Matchers.nullValue;
++import static org.junit.jupiter.api.Assertions.assertThrows;
++import static org.mockito.AdditionalAnswers.delegatesTo;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.Mockito.doAnswer;
+ import static org.mockito.Mockito.mock;
+ import static org.mockito.Mockito.when;
+ 
++import java.math.BigDecimal;
+ import java.nio.file.Path;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Map;
++import java.util.concurrent.atomic.AtomicInteger;
+ 
+ import com.fasterxml.jackson.databind.ObjectMapper;
+ import org.dizitart.no2.Nitrite;
++import org.dizitart.no2.collection.Document;
++import org.dizitart.no2.collection.NitriteCollection;
++import org.dizitart.no2.filters.Filter;
+ import org.dizitart.no2.mvstore.MVStoreModule;
+ import org.finos.calm.domain.Decorator;
++import org.finos.calm.domain.exception.DecoratorConflictException;
+ import org.junit.jupiter.api.Test;
+ import org.junit.jupiter.api.io.TempDir;
+ 
+@@ -55,6 +70,84 @@ class TestNitriteDecoratorStorePersistenceShould {
+         }
+     }
+ 
++    // Rounding would change the first, and the second would become an infinity that no response can carry.
++    @Test
++    void keep_decimals_that_a_double_cannot_hold() throws Exception {
++        Path dbFile = dataDirectory.resolve("decimals.db");
++
++        try (Nitrite db = open(dbFile)) {
++            storeFor(db).createDecorator(NAMESPACE,
++                    "{\"data\": {\"precise\": 0.1000000000000000000001, \"huge\": [1e400], \"plain\": 1.50}}");
++        }
++
++        try (Nitrite db = open(dbFile)) {
++            Object data = storeFor(db).getDecoratorById(NAMESPACE, 1).orElseThrow().getData();
++
++            assertThat(data, is(Map.of("precise", new BigDecimal("0.1000000000000000000001"),
++                    "huge", List.of(new BigDecimal("1e400")), "plain", 1.5)));
++        }
++    }
++
++    @Test
++    void never_invent_a_creation_time_for_a_record_that_predates_timestamps() throws Exception {
++        try (Nitrite db = open(dataDirectory.resolve("legacy.db"))) {
++            insertLegacyRecord(db);
++            NitriteCounterStore counterStore = mock(NitriteCounterStore.class);
++            when(counterStore.getNextDecoratorSequenceValue()).thenReturn(2);
++            NitriteDecoratorStore store = new NitriteDecoratorStore(db, mock(NitriteNamespaceStore.class), counterStore);
++
++            Decorator legacy = store.getDecoratorById(NAMESPACE, 1).orElseThrow();
++            assertThat(legacy.getCreationDateTime(), is(nullValue()));
++            assertThat(legacy.getUpdateDateTime(), is(nullValue()));
++
++            store.updateDecorator(NAMESPACE, 1, "{\"type\": \"note\"}");
++            Decorator updated = store.getDecoratorById(NAMESPACE, 1).orElseThrow();
++            assertThat(updated.getCreationDateTime(), is(nullValue()));
++            assertThat(updated.getUpdateDateTime(), is(notNullValue()));
++
++            store.replaceDecorator(NAMESPACE, 1, "{\"type\": \"note\"}");
++            Decorator superseded = store.getDecoratorById(NAMESPACE, 1).orElseThrow();
++            assertThat(superseded.getCreationDateTime(), is(nullValue()));
++            assertThat(superseded.getUpdateDateTime(), is(updated.getUpdateDateTime()));
++            assertThat(superseded.getSupersededDateTime(), is(notNullValue()));
++        }
++    }
++
++    @Test
++    void delete_nothing_when_a_replacement_arrives_during_the_delete() throws Exception {
++        try (Nitrite db = open(dataDirectory.resolve("race.db"))) {
++            insertLegacyRecord(db);
++            NitriteCollection real = db.getCollection("decorators");
++            NitriteCollection racing = mock(NitriteCollection.class, delegatesTo(real));
++            Nitrite racingDb = mock(Nitrite.class);
++            when(racingDb.getCollection("decorators")).thenReturn(racing);
++            NitriteCounterStore counterStore = mock(NitriteCounterStore.class);
++            when(counterStore.getNextDecoratorSequenceValue()).thenReturn(2);
++            NitriteDecoratorStore store =
++                    new NitriteDecoratorStore(racingDb, mock(NitriteNamespaceStore.class), counterStore);
++            AtomicInteger reads = new AtomicInteger();
++            doAnswer(call -> {
++                // The second read is the one after delete has worked out which records to remove.
++                if (reads.incrementAndGet() == 2) {
++                    store.replaceDecorator(NAMESPACE, 1, "{\"type\": \"note\"}");
++                }
++                return real.find(call.<Filter>getArgument(0));
++            }).when(racing).find(any(Filter.class));
++
++            assertThrows(DecoratorConflictException.class, () -> store.deleteDecorator(NAMESPACE, 1));
++
++            assertThat(store.getDecoratorHistory(NAMESPACE, 1).stream().map(Decorator::getId).toList(),
++                    is(List.of(2, 1)));
++        }
++    }
++
++    private static void insertLegacyRecord(Nitrite db) {
++        Document entry = Document.createDocument("decoratorId", 1)
++                .put("decorator", Document.createDocument("type", "note"));
++        db.getCollection("decorators").insert(Document.createDocument("namespace", NAMESPACE)
++                .put("decorators", new ArrayList<>(List.of(entry))));
++    }
++
+     private static Nitrite open(Path dbFile) {
+         return Nitrite.builder()
+                 .loadModule(MVStoreModule.withConfig().filePath(dbFile.toString()).build())
+diff --git a/docs/docs/working-with-calm/calm-hub.md b/docs/docs/working-with-calm/calm-hub.md
+index 693b6a0..ad7aafc 100644
+--- a/docs/docs/working-with-calm/calm-hub.md
++++ b/docs/docs/working-with-calm/calm-hub.md
+@@ -158,6 +158,7 @@ The overlay turns on and off with **presentation mode** (the presentation icon b
+ The REST API (`/api/calm/namespaces/{namespace}/decorators`) and the MCP decorator tools apply the same rules.
+ 
+ * A decorator is 1 MiB at most. Hub validates it against the decorator schema or standard that it names.
++* Hub keeps the exact value of each number. MongoDB storage refuses a number with more than 34 significant digits.
+ * Hub sets `creationDateTime`, `updateDateTime`, `supersedes`, `supersededBy` and `supersededDateTime`. A write that supplies one of them fails. Older records have no times.
+ * An update changes the decorator in place. You can reserve a type, so that only the listed users write it, and an update keeps the old record:
+ 

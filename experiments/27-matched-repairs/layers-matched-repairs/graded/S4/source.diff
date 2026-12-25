@@ -1,0 +1,93 @@
+--- a/calm-hub-extensions/ea-layers/src/project.test.ts
++++ b/calm-hub-extensions/ea-layers/src/project.test.ts
+@@ -56,6 +56,54 @@
+         expect(call('layered', ['db', 'database'], ['prices', 'data-asset'])).toMatchObject([{ source: 'db', target: 'prices', tags: ['Access'] }]);
+     });
+ 
++    const link = (id: string, source: string, destination: string) => ({
++        'unique-id': id,
++        'relationship-type': { connects: { source: { node: source }, destination: { node: destination } } },
++    });
++    const draw = (view: string, relationships: object[]) =>
++        projectLayers({
++            query: new URLSearchParams({ view }),
++            body: { document: { nodes: [node('user', 'actor'), node('a', 'service'), node('b', 'service')], relationships } },
++        }).graph.edges;
++
++    it.each(['layered', 'application'])('combines parallel edges but not opposite ones, %s view', (view) => {
++        const edges = draw(view, [link('z', 'a', 'b'), link('back', 'b', 'a'), link('y', 'a', 'b'), link('z', 'a', 'b')]);
++        expect(edges).toEqual([
++            { id: 'e0', source: 'b', target: 'a', tags: ['Serving'], calm: ['z', 'y'] },
++            { id: 'e1', source: 'a', target: 'b', tags: ['Serving'], calm: ['back'] },
++        ]);
++    });
++
++    it('combines edges of one kind that come from different CALM relationship types', () => {
++        const interaction = { 'unique-id': 'i', 'relationship-type': { interacts: { actor: 'user', nodes: ['a'] } } };
++        expect(draw('layered', [interaction, link('c', 'user', 'a')])).toMatchObject([{ source: 'a', target: 'user', calm: ['i', 'c'] }]);
++    });
++
++    it('keeps different kinds apart', () => {
++        const parts = (type: string) => ({ 'unique-id': type, 'relationship-type': { [type]: { container: 'a', nodes: ['b'] } } });
++        expect(draw('layered', [parts('composed-of'), parts('deployed-in')])).toMatchObject([
++            { source: 'a', target: 'b', tags: ['Assignment'], calm: ['deployed-in'] },
++            { source: 'a', target: 'b', tags: ['Composition'], calm: ['composed-of'] },
++        ]);
++    });
++
++    it.each(['layered', 'application'])('starts another edge after 32 relationship IDs, %s view', (view) => {
++        const ids = Array.from({ length: 65 }, (_, i) => `r${i}`);
++        // The repeat of r0 must not reappear in a later batch
++        const edges = draw(view, [...ids, 'r0'].map((id) => link(id, 'a', 'b')));
++        expect(edges.map((e) => e.calm)).toEqual([ids.slice(0, 32), ids.slice(32, 64), ids.slice(64)]);
++        expect(new Set(edges.map((e) => e.id)).size).toBe(3);
++    });
++
++    it('still adds IDs to a drawn line when the edge limit is reached', () => {
++        const nodes = Array.from({ length: 46 }, (_, i) => node(`n${i}`, 'service'));
++        const pairs = nodes.flatMap((a) => nodes.filter((b) => b !== a).map((b) => [a['unique-id'], b['unique-id']]));
++        const relationships = [...pairs.map(([a, b], i) => link(`r${i}`, a, b)), link('late', ...(pairs[0] as [string, string]))];
++        const { edges } = projectLayers({ query: new URLSearchParams(), body: { document: { nodes, relationships } } }).graph;
++        expect(edges).toHaveLength(2000);
++        expect(edges[0].calm).toEqual(['r0', 'late']);
++    });
++
+     it('refuses an unknown view', () => {
+         expect(() => project('view=other')).toThrow('Unknown view');
+     });
+--- a/calm-hub-extensions/ea-layers/src/project.ts
++++ b/calm-hub-extensions/ea-layers/src/project.ts
+@@ -35,6 +35,8 @@
+ const CELL = { width: 230, height: 150 };
+ // Lowers every other column, so that a line between two elements of a row passes clear of the one between them
+ const STAGGER = 60;
++// The limit of the reply format
++const MAX_EDGE_IDS = 32;
+ 
+ const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+ 
+@@ -61,9 +63,22 @@
+ 
+     type Edge = { id: string; source: string; target: string; tags: string[]; calm: string[] };
+     const edges: Edge[] = [];
++    // Parallel relationships draw as one line. Each entry holds the edge that still takes IDs, and all IDs of the line.
++    const lines = new Map<string, { edge: Edge; seen: Set<string> }>();
+     const add = (relationship: Relationship, source: string, target: string, tag: string) => {
+-        if (!known.has(source) || !known.has(target) || source === target || edges.length >= 2000) return;
+-        edges.push({ id: `e${edges.length}`, source, target, tags: [tag], calm: [relationship['unique-id']] });
++        if (!known.has(source) || !known.has(target) || source === target) return;
++        const id = relationship['unique-id'];
++        const key = JSON.stringify([source, target, tag]);
++        const line = lines.get(key);
++        if (line?.seen.has(id)) return;
++        if (line && line.edge.calm.length < MAX_EDGE_IDS) {
++            line.edge.calm.push(id);
++            line.seen.add(id);
++        } else if (edges.length < 2000) {
++            const edge = { id: `e${edges.length}`, source, target, tags: [tag], calm: [id] };
++            edges.push(edge);
++            lines.set(key, { edge, seen: (line?.seen ?? new Set<string>()).add(id) });
++        }
+     };
+     const isData = (id: string) => typeOf.get(id)?.[1] === 'Data Object';
+     for (const relationship of relationships) {

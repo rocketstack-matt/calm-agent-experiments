@@ -1,0 +1,57 @@
+--- a/calm-hub-extensions/ea-layers/src/project.test.ts
++++ b/calm-hub-extensions/ea-layers/src/project.test.ts
+@@ -20,7 +20,7 @@
+         expect(graph.nodes).toContainEqual(expect.objectContaining({ id: 'db', group: 'layer:Technology' }));
+         expect(graph.edges.map((e) => [e.source, e.target, e.tags[0]])).toEqual([
+             ['shop', 'user', 'Serving'],
+-            ['api', 'db', 'Access'],
++            ['db', 'api', 'Serving'],
+             ['shop', 'api', 'Composition'],
+         ]);
+     });
+@@ -31,6 +31,23 @@
+         expect(graph.nodes).toMatchObject([{ id: 'api', group: 'shop' }]);
+     });
+ 
++    const edgesFor = (view: string, source: string, target: string) => {
++        const nodes = [node('svc', 'service'), node('asset', 'data-asset'), node('store', 'database')];
++        const call = { 'unique-id': 'r', 'relationship-type': { connects: { source: { node: source }, destination: { node: target } } } };
++        const query = new URLSearchParams({ view });
++        return projectLayers({ query, body: { document: { nodes, relationships: [call] } } }).graph.edges;
++    };
++
++    it.each(['layered', 'application'])('points Access at the data asset in either order in the %s view', (view) => {
++        const access = [{ source: 'svc', target: 'asset', tags: ['Access'], calm: ['r'] }];
++        expect(edgesFor(view, 'svc', 'asset')).toMatchObject(access);
++        expect(edgesFor(view, 'asset', 'svc')).toMatchObject(access);
++    });
++
++    it('shows a database as serving its caller', () => {
++        expect(edgesFor('layered', 'svc', 'store')).toMatchObject([{ source: 'store', target: 'svc', tags: ['Serving'], calm: ['r'] }]);
++    });
++
+     it('refuses an unknown view', () => {
+         expect(() => project('view=other')).toThrow('Unknown view');
+     });
+--- a/calm-hub-extensions/ea-layers/src/project.ts
++++ b/calm-hub-extensions/ea-layers/src/project.ts
+@@ -65,14 +65,17 @@
+         if (!known.has(source) || !known.has(target) || source === target || edges.length >= 2000) return;
+         edges.push({ id: `e${edges.length}`, source, target, tags: [tag], calm: [relationship['unique-id']] });
+     };
+-    const isData = (id: string) => ['Data Object', 'System Software'].includes(typeOf.get(id)?.[1] ?? '');
++    // A database is not data here: it is infrastructure that serves its caller
++    const isDataAsset = (id: string) => typeOf.get(id)?.[1] === 'Data Object';
+     for (const relationship of relationships) {
+         const type = relationship['relationship-type'];
+         // ArchiMate serving points from the provider to its user, the reverse of a CALM call
+         if (type.connects) {
+             const source = type.connects.source.node;
+             const target = type.connects.destination.node;
+-            if (isData(target)) add(relationship, source, target, 'Access');
++            // Access points at the asset, whichever end of the CALM connection names it
++            if (isDataAsset(target)) add(relationship, source, target, 'Access');
++            else if (isDataAsset(source)) add(relationship, target, source, 'Access');
+             else add(relationship, target, source, 'Serving');
+         }
+         for (const target of type.interacts?.nodes ?? []) add(relationship, target, type.interacts!.actor, 'Serving');

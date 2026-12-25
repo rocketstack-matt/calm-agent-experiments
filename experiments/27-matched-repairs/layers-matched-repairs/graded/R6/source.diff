@@ -1,0 +1,75 @@
+--- a/calm-hub-extensions/ea-layers/src/project.ts
++++ b/calm-hub-extensions/ea-layers/src/project.ts
+@@ -94,7 +94,8 @@
+             calm: [relationship['unique-id']].filter((id) => id.length <= 256),
+         });
+     };
+-    const isData = (id: string) => ['database', 'data-asset'].includes(all.get(id)?.['node-type'] ?? '');
++    // A database is infrastructure that serves its callers, so only a data asset is accessed.
++    const isData = (id: string) => all.get(id)?.['node-type'] === 'data-asset';
+     for (const relationship of relationships) {
+         const type = relationship['relationship-type'];
+         if (type.connects) {
+@@ -102,6 +103,7 @@
+             const target = type.connects.destination.node;
+             // ArchiMate draws serving from the provider to the consumer, and access from the user to the data.
+             if (isData(target)) add(relationship, source, target, 'Access');
++            else if (isData(source)) add(relationship, target, source, 'Access');
+             else add(relationship, target, source, 'Serving');
+         }
+         if (type.interacts) {
+--- a/calm-hub-extensions/ea-layers/test/project.test.ts
++++ b/calm-hub-extensions/ea-layers/test/project.test.ts
+@@ -26,7 +26,7 @@
+         expect(layer).toMatchObject({ user: '__layer__Business', api: '__layer__Application', db: '__layer__Technology' });
+         expect(graph.nodes.find((n) => n.id === 'odd')!.tags).toContain('Guessed');
+         expect(graph.edges.map((e) => [e.source, e.target, e.tags[0]])).toEqual([
+-            ['api', 'user', 'Serving'], ['shop', 'api', 'Composition'], ['api', 'db', 'Access'],
++            ['api', 'user', 'Serving'], ['shop', 'api', 'Composition'], ['db', 'api', 'Serving'],
+         ]);
+     });
+ 
+@@ -37,6 +37,43 @@
+         expect(graph.edges).toEqual([]);
+     });
+ 
++    describe.each(['layered', 'application'])('connections in the %s view', (view) => {
++        const edges = (types: [string, string], source: string, destination: string) =>
++            projectLens({
++                hubApi: 0,
++                document: {
++                    nodes: [{ 'unique-id': 'a', 'node-type': types[0] }, { 'unique-id': 'b', 'node-type': types[1] }],
++                    relationships: [{
++                        'unique-id': 'link',
++                        'relationship-type': { connects: { source: { node: source }, destination: { node: destination } } },
++                    }],
++                },
++            }, new URLSearchParams({ view })).graph.edges.map((e) => [e.source, e.target, e.tags[0], ...e.calm]);
++
++        it('points access at the data asset in either input order', () => {
++            expect(edges(['service', 'data-asset'], 'a', 'b')).toEqual([['a', 'b', 'Access', 'link']]);
++            expect(edges(['service', 'data-asset'], 'b', 'a')).toEqual([['a', 'b', 'Access', 'link']]);
++        });
++
++        it('keeps the input direction between two data assets', () => {
++            expect(edges(['data-asset', 'data-asset'], 'b', 'a')).toEqual([['b', 'a', 'Access', 'link']]);
++        });
++    });
++
++    it('draws a database as serving its caller', () => {
++        const graph = projectLens({
++            hubApi: 0,
++            document: {
++                nodes: [{ 'unique-id': 'api', 'node-type': 'service' }, { 'unique-id': 'db', 'node-type': 'database' }],
++                relationships: [{
++                    'unique-id': 'query',
++                    'relationship-type': { connects: { source: { node: 'api' }, destination: { node: 'db' } } },
++                }],
++            },
++        }, new URLSearchParams()).graph;
++        expect(graph.edges.map((e) => [e.source, e.target, e.tags[0], ...e.calm])).toEqual([['db', 'api', 'Serving', 'query']]);
++    });
++
+     it('refuses an unknown view', () => {
+         expect(() => lens('nope')).toThrow('Unknown view');
+     });

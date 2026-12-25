@@ -1,0 +1,65 @@
+{
+  "id": "guided-review",
+  "version": "1.0.0",
+  "hubApi": 0,
+  "name": "Guided architecture review",
+  "inspectorWidth": 520,
+  "menuRoute": "caller-menu",
+  "routes": [
+    { "id": "caller-menu", "method": "GET", "path": "/menu", "scope": "authenticated", "readOnly": true },
+    { "id": "guide-screen", "method": "GET", "path": "/guide", "scope": "authenticated", "readOnly": true },
+    { "id": "admin-screen", "method": "GET", "path": "/admin", "scope": "global_admin", "readOnly": true },
+    { "id": "record-screen", "method": "GET", "path": "/reviews/{namespace}", "scope": "read", "readOnly": true, "callerPermissions": true },
+    { "id": "resource-review", "method": "POST", "path": "/review/{namespace}/{resourceType}/{resourceId}", "scope": "read", "readOnly": true, "hubData": ["document", "patterns", "standards"] },
+    { "id": "team-options", "method": "GET", "path": "/teams/{namespace}", "scope": "read", "readOnly": true },
+    { "id": "owner-save", "method": "PUT", "path": "/owner/{namespace}/{resourceType}/{resourceId}", "scope": "write" },
+    { "id": "import-file", "method": "POST", "path": "/import", "scope": "authenticated", "readOnly": true },
+    { "id": "wizard-state", "method": "GET", "path": "/guided/{namespace}/{resourceType}/{resourceId}", "scope": "read", "readOnly": true },
+    { "id": "wizard-save", "method": "PUT", "path": "/guided/{namespace}/{resourceType}/{resourceId}", "scope": "write" },
+    { "id": "conversation", "method": "POST", "path": "/chat", "scope": "authenticated", "readOnly": true, "hubData": ["patterns", "standards"] }
+  ],
+  "contributes": {
+    "screen": [
+      { "id": "guide", "title": "Guided review", "route": "guide-screen" },
+      { "id": "admin", "title": "Review administration", "route": "admin-screen", "menu": "caller" },
+      { "id": "record", "title": "Review record", "route": "record-screen", "menu": false }
+    ],
+    "designer-tab": [
+      { "id": "review-view", "title": "Review", "route": "resource-review" }
+    ],
+    "form": [
+      {
+        "id": "set-owner", "title": "Owning team", "route": "owner-save", "target": "resource",
+        "fields": [
+          { "id": "team", "type": "choice", "label": "Team", "required": true, "optionsFrom": { "route": "team-options", "query": "q" } },
+          { "id": "note", "type": "multiline", "label": "Note", "maxLength": 1000 }
+        ]
+      },
+      {
+        "id": "import-architecture", "title": "Propose an architecture from a file", "route": "import-file", "target": "none",
+        "fields": [
+          { "id": "source", "type": "file", "label": "Source", "required": true, "accept": ["text/plain", "application/pdf"], "maxBytes": 65536 }
+        ]
+      }
+    ],
+    "wizard": [
+      {
+        "id": "onboard", "title": "Prepare the review", "target": "resource", "state": "wizard-state", "route": "wizard-save",
+        "steps": [
+          { "id": "purpose", "title": "Purpose", "fields": [{ "id": "purpose", "type": "text", "label": "Purpose", "required": true, "maxLength": 500 }] },
+          { "id": "owner", "title": "Owner", "forms": ["set-owner"] },
+          { "id": "confirm", "title": "Request review", "fields": [] }
+        ]
+      }
+    ],
+    "chat": [
+      {
+        "id": "assistant", "title": "Ask the reviewer", "route": "conversation", "menu": "caller", "availability": "caller",
+        "companion": "resource-review", "refreshCompanion": "after-reply", "opensConversation": true,
+        "opening": "I can explain the architecture or help prepare a proposal.",
+        "suggestions": ["Explain this architecture", "What needs review?"],
+        "attachments": { "accept": ["text/plain", "application/pdf"], "maxBytes": 65536, "max": 2 }
+      }
+    ]
+  }
+}

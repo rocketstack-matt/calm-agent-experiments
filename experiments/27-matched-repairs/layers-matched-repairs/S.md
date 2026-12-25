@@ -1,0 +1,3 @@
+# Declutter busy Layers diagrams
+
+Users see several arrows drawn on top of one another. In both views combine projected edges with the same directed endpoints and relationship kind. Keep the first edge’s presentation and retain every distinct original relationship ID in first-seen order for selection. The response format allows at most 32 IDs per edge: start another edge for the next batch. Never combine opposite arrows or different kinds. Preserve existing behaviour for diagrams without parallel edges. This applies to the graph reply, not to source documents. No new user settings or API changes.

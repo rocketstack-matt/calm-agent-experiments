@@ -1,0 +1,7 @@
+# Declutter busy Layers diagrams
+
+Users see several arrows drawn on top of one another. In both views combine projected edges with the same directed endpoints and relationship kind. Keep the first edge’s presentation and retain every distinct original relationship ID in first-seen order for selection. The response format allows at most 32 IDs per edge: start another edge for the next batch. Never combine opposite arrows or different kinds. Preserve existing behaviour for diagrams without parallel edges. This applies to the graph reply, not to source documents. No new user settings or API changes.
+
+This workspace contains the relevant slice of Hub. GUIDE.md is the project navigation guide. Work only in calm-hub-extensions/ea-layers source and unit tests. Keep the shared runtime, configuration, guidance and supplied checks unchanged. You can update obsolete test expectations; preserve coverage of unaffected behaviour. Add regression coverage. Dependencies are already available. From the workspace root run `npm run build -w calm-hub-extensions/ea-layers` and `npm test -w calm-hub-extensions/ea-layers`. No installation or network access. Local loopback is available.
+
+Take at most 15 minutes from the first command. Leave report.md at the workspace root with UTC start and finish, the design references you used, checks run with results, and remaining limits. The evaluator captures your patch.

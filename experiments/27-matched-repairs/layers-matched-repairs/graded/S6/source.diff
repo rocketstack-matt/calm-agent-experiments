@@ -1,0 +1,120 @@
+--- a/calm-hub-extensions/ea-layers/src/project.ts
++++ b/calm-hub-extensions/ea-layers/src/project.ts
+@@ -49,6 +49,35 @@
+ const CELL = { width: 230, height: 140 };
+ const PADDING = { x: 30, y: 40 };
+ const PER_ROW = 5;
++// The most CALM ids that the lens schema allows on one element.
++const MAX_CALM_IDS = 32;
++
++// One arrow for each pair of ends, direction and kind, so that arrows do not hide each other.
++// The first edge gives the presentation. More ids than one arrow holds start another arrow.
++function combine(edges: Edge[]) {
++    const combined: Edge[] = [];
++    const arrows = new Map<string, { last: Edge; seen: Set<string> }>();
++    const push = (edge: Edge, calm: string[]) => {
++        const added = { ...edge, id: `edge-${combined.length}`, calm };
++        combined.push(added);
++        return added;
++    };
++    for (const edge of edges) {
++        const key = JSON.stringify([edge.source, edge.target, edge.tags]);
++        const arrow = arrows.get(key);
++        if (!arrow) {
++            arrows.set(key, { last: push(edge, [...edge.calm]), seen: new Set(edge.calm) });
++            continue;
++        }
++        for (const id of edge.calm) {
++            if (arrow.seen.has(id)) continue;
++            arrow.seen.add(id);
++            if (arrow.last.calm.length === MAX_CALM_IDS) arrow.last = push(arrow.last, []);
++            arrow.last.calm.push(id);
++        }
++    }
++    return combined;
++}
+ 
+ export function projectLens(input: LensInput, query: URLSearchParams) {
+     const view = query.get('view') ?? 'layered';
+@@ -189,7 +218,9 @@
+                 return toNode(node, container && composite.has(container) ? container : undefined);
+             });
+     }
+-    checkSize({ nodes, edges, groups });
++    // Combined only now, so that the layout above still weighs every relationship.
++    const arrows = combine(edges);
++    checkSize({ nodes, edges: arrows, groups });
+ 
+     return {
+         hubApi: 0,
+@@ -198,7 +229,7 @@
+         layout: view === 'layered'
+             ? { algorithm: 'fixed' }
+             : { algorithm: 'layered', direction: 'right', spacing: 70 },
+-        graph: { groups, nodes, edges },
++        graph: { groups, nodes, edges: arrows },
+         controls: [{
+             type: 'segmented',
+             param: 'view',
+--- a/calm-hub-extensions/ea-layers/test/project.test.ts
++++ b/calm-hub-extensions/ea-layers/test/project.test.ts
+@@ -74,6 +74,59 @@
+         expect(graph.edges.map((e) => [e.source, e.target, e.tags[0], ...e.calm])).toEqual([['db', 'api', 'Serving', 'query']]);
+     });
+ 
++    describe.each(['layered', 'application'])('parallel connections in the %s view', (view) => {
++        const link = (id: string, source = 'a', destination = 'b', description?: string) => ({
++            'unique-id': id,
++            ...(description && { description }),
++            'relationship-type': { connects: { source: { node: source }, destination: { node: destination } } },
++        });
++        const edges = (relationships: object[]) =>
++            projectLens({
++                hubApi: 0,
++                document: {
++                    nodes: [{ 'unique-id': 'a', 'node-type': 'service' }, { 'unique-id': 'b', 'node-type': 'service' }],
++                    relationships,
++                },
++            }, new URLSearchParams({ view })).graph.edges;
++        const ids = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `r${from + i}`);
++
++        it('combines them, keeps the first presentation and lists each id once in first-seen order', () => {
++            expect(edges([
++                link('second', 'a', 'b', 'First label'),
++                link('first', 'a', 'b', 'Other label'),
++                link('second'),
++            ])).toEqual([
++                { id: 'edge-0', source: 'b', target: 'a', label: 'First label', tags: ['Serving'], calm: ['second', 'first'] },
++            ]);
++        });
++
++        it('does not take a label from a later relationship', () => {
++            expect(edges([link('r0'), link('r1', 'a', 'b', 'Later')])[0]).not.toHaveProperty('label');
++        });
++
++        it('keeps opposite directions and different kinds apart', () => {
++            const composed = { 'unique-id': 'parts', 'relationship-type': { 'deployed-in': { container: 'b', nodes: ['a'] } } };
++            expect(edges([link('there'), link('back', 'b', 'a'), composed]).map((e) => [e.source, e.target, e.tags[0], e.calm]))
++                .toEqual([
++                    ['b', 'a', 'Serving', ['there']],
++                    ['a', 'b', 'Serving', ['back']],
++                    ['b', 'a', 'Assignment', ['parts']],
++                ]);
++        });
++
++        it('starts another arrow after 32 ids', () => {
++            const relationships = [...ids(0, 32), 'r0', ...ids(32, 65), 'r40'].map((id) => link(id));
++            const result = edges([...relationships, link('back', 'b', 'a')]);
++            expect(result.map((e) => e.calm)).toEqual([ids(0, 32), ids(32, 64), ids(64, 65), ['back']]);
++            expect(result.map((e) => e.id)).toEqual(['edge-0', 'edge-1', 'edge-2', 'edge-3']);
++            expect(result.slice(0, 3).map((e) => [e.source, e.target, e.tags])).toEqual(Array(3).fill(['b', 'a', ['Serving']]));
++        });
++
++        it('applies the size limit to the combined arrows', () => {
++            expect(edges(Array.from({ length: 2001 }, () => link('same')))).toHaveLength(1);
++        });
++    });
++
+     it('refuses an unknown view', () => {
+         expect(() => lens('nope')).toThrow('Unknown view');
+     });

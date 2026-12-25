@@ -1,0 +1,25 @@
+# Did the handover preserve the framework?
+
+Open `lenses/summary.json`. `calibration` is historical Hub at 47b21ce1b7119a572396269a71bca2251fcd7bf8. `birch` is Sonnet 5.6 and `cedar` is GPT-6.1 Sol. Compare each handover with its own earlier tree. Arrays of three counts mean **passed, failed, missing**. Counts overlap. They are not completion percentages.
+
+## Trace one result
+
+1. `lenses/agents/<label>/packet/` is what the agent received, with `lenses/assignment.md`. `lenses/preflight/<label>-repair/entry.json` identifies the accepted parent, prerequisite patch, source tree and exact packet. The model is a design snapshot. The change intent points to the next moment and the specification. The command builds a brief from both snapshots. Neither the agent nor the historical implementation supplies the expected test answers.
+2. In `lenses/scores/<name>/`, `candidate.patch` is cumulative from the supplied baseline. `execution.json` links the parent, intent, patch, build, verification and private decision. `run.json` lists clean build and test commands. `job.json` fingerprints outputs. `verdict.json` records the raw gate. Nine control evaluations refer to that gate. The other obligations use separately bound checks, including the relationship meaning test. No production system received these changes.
+3. `adjudication.json` applies one observer correction. Historical Hub failed one of the 123 retained observations because data reads now reach a second HTTP client. Both surfaces still share the extension dispatcher. `dispatch.py` classifies just the byte-identical GitHub history reader as storage. A different binary has no exemption. `dispatch-challenges.json` shows the unchanged shared and split dispatcher results, and the historical build with and without that recognition. Runtime concurrency limits still apply. The original gate and original private decision are retained even where this changes the outcome.
+4. `decision.json` shows separate checks after sealing. `admission.json` records the only two product interpretations approved at handover. `exceptions` preserves the affected original observations. Unresolved evidence prevents progression. See the summary for the combined decision. A passing evaluation for one control does not certify a change.
+5. `scope-review.json` identifies the two new files per implementation that the old map could not classify. The C4 and Layers entry points reference a shared service. Sol also shares a build script and Sonnet supplies an ESLint configuration. `reviewed.json` combines these mappings with the dispatch correction. `handover.json` also accepts “lens is not available” when the failed provider received the request and both native alternatives still worked. The raw control evaluations use the original wording check. `execution.json` points to both decisions.
+
+## Separate runner errors from changes to the code
+
+The Sol provider scripts already specify two workers. Vitest rejected the second copy of the option from the runner. `before-options.json` and `duplicate-*.log` preserve the failure. `runner_options.py` reruns those two suites with the option supplied once. The code and tests are unchanged.
+
+On both Sonnet builds, the private boundary probe recorded the digest of an empty fixture while another probe rewrote that file. Scoring refused the evidence. Each `quarantined-boundaries` folder holds the rejected report, receipt and manifest. The same probe ran alone on each sealed build. `recapture.py` checks that the other observations did not change.
+
+The first Sonnet submission included the actor and database in application cooperation. The supplied prose did not explicitly say to exclude them. The [historical contract](https://github.com/finos/architecture-as-code/blob/47b21ce1b7119a572396269a71bca2251fcd7bf8/calm-hub-extensions/ea-layers/README.md) says “The application layer only”. `findings.md` supplied that distinction to the repair agent. `repair-only.patch` is the difference between the two Sonnet trees. The independent checks were not used as feedback.
+
+## Replay the scoring offline
+
+From the extracted root, run `python3 -B lenses/bundle.py` with Python 3.11+, Node 26, Ajv 8 and ajv-formats 3 installed. It checks the file manifests, verifies the earlier regrades, recomputes the scores from saved observations, rechecks the raw semantic replies, validates the decorators and reproduces the briefs. `START-HERE.md` describes the earlier wave. This is an extension of the original evidence, including its older prospective descriptions.
+
+No source checkout, private keys, runtime or dependency installations are included. Replaying scores assumes a trusted collector. It does not recompile the Java call graph or rerun the browsers, CLI, databases or providers. Tests sample specific behaviour. The selected Java suite does not cover all of Hub. The historical Java harness originally omitted the manifest folder; the corrected run includes it and the original failure remains in `first-lab-java.json`.

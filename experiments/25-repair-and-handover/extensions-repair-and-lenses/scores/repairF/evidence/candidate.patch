@@ -1,0 +1,1456 @@
+diff --git a/calm-hub-ui/src/extensions/ExtensionContext.test.tsx b/calm-hub-ui/src/extensions/ExtensionContext.test.tsx
+new file mode 100644
+index 0000000..5208a57
+--- /dev/null
++++ b/calm-hub-ui/src/extensions/ExtensionContext.test.tsx
+@@ -0,0 +1,41 @@
++import { render, screen, waitFor } from '@testing-library/react';
++import { describe, it, expect, vi, beforeEach } from 'vitest';
++import { ExtensionProvider, useDecoratorViews, useExtensions } from './ExtensionContext.js';
++import { decoratorOverlays } from './overlays.js';
++import type { Decorator } from '../visualizer/contracts/decorator-contracts.js';
++
++const list = vi.hoisted(() => vi.fn());
++vi.mock('../service/extension-service.js', () => ({ ExtensionService: class { list = list; } }));
++
++const deployment: Decorator = {
++    uniqueId: 'old-deployment', type: 'deployment', target: ['/architecture'], appliesTo: ['api'],
++    data: { status: 'failed', 'start-time': '2026-01-01T00:00:00Z' },
++};
++function Probe() {
++    const views = useDecoratorViews();
++    const manifests = useExtensions();
++    const status = decoratorOverlays([deployment], views).get('api')?.status;
++    return <><p>Extensions: {manifests.map(item => item.id).join(',')}</p><p>Deployment status: {status}</p>
++        {views.map(view => <p key={view.id}>{view.label}</p>)}</>;
++}
++beforeEach(() => { list.mockReset(); });
++describe('built-in decorator fallback', () => {
++    it('keeps deployment and control views usable when discovery fails', async () => {
++        list.mockRejectedValue(new Error('Registry unavailable'));
++        render(<ExtensionProvider><Probe /></ExtensionProvider>);
++        await waitFor(() => expect(list).toHaveBeenCalledOnce());
++        expect(screen.getByText('Deployments')).toBeInTheDocument();
++        expect(screen.getByText('Control evaluations')).toBeInTheDocument();
++        expect(screen.getByText('Deployment status: error')).toBeInTheDocument();
++    });
++    it('keeps built-in views after routed extensions are disabled', async () => {
++        list.mockResolvedValue([{ id: 'built-in', name: 'Built in', version: '1.0.0', hubApi: 0,
++            contributes: { 'decorator-views': [{ id: 'deployment', label: 'Deployments', match: { type: 'deployment' },
++                overlay: { status: '/status', time: '/start-time', map: { failed: 'error' } } }] } }]);
++        render(<ExtensionProvider><Probe /></ExtensionProvider>);
++        await screen.findByText('Extensions: built-in');
++        expect(screen.getAllByText('Deployments')).toHaveLength(1);
++        expect(screen.getByText('Control evaluations')).toBeInTheDocument();
++        expect(screen.getByText('Deployment status: error')).toBeInTheDocument();
++    });
++});
+diff --git a/calm-hub-ui/src/extensions/ExtensionSlot.test.tsx b/calm-hub-ui/src/extensions/ExtensionSlot.test.tsx
+index 354a248..1bbcbd4 100644
+--- a/calm-hub-ui/src/extensions/ExtensionSlot.test.tsx
++++ b/calm-hub-ui/src/extensions/ExtensionSlot.test.tsx
+@@ -44,4 +44,19 @@ describe('extension slots', () => {
+         await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+         expect(screen.queryByText('Old selection')).not.toBeInTheDocument();
+     });
++    it('isolates a failed card and an undrawable contribution from healthy siblings', async () => {
++        invoke.mockImplementation((_id, _route, input) => input.selectedElement === 'failed'
++            ? Promise.reject(new Error('Provider unavailable'))
++            : Promise.resolve(input.selectedElement === 'broken'
++                ? { hubApi: 0, blocks: [{ type: 'stats', items: [{ label: 'Stale headline', value: 3 }] }, { type: 'table', columns: [], rows: [false] }] }
++                : { hubApi: 0, blocks: [{ type: 'alert', text: 'Healthy sibling' }] }));
++        const contribution = { id: 'detail', title: 'Details', route: 'detail' };
++        render(<><ExtensionSlot manifest={manifest} contribution={contribution} context={{ ...context, selectedElement: 'failed' }} headline />
++            <ExtensionSlot manifest={manifest} contribution={contribution} context={{ ...context, selectedElement: 'broken' }} headline />
++            <ExtensionSlot manifest={manifest} contribution={contribution} context={{ ...context, selectedElement: 'healthy' }} /></>);
++        await screen.findByText('Healthy sibling');
++        await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2));
++        expect(screen.queryByText('Stale headline')).not.toBeInTheDocument();
++        expect(invoke).toHaveBeenCalledTimes(3);
++    });
+ });
+diff --git a/calm-hub-ui/src/visualizer/components/reactflow/DeploymentPanel.test.tsx b/calm-hub-ui/src/visualizer/components/reactflow/DeploymentPanel.test.tsx
+deleted file mode 100644
+index 3fbb743..0000000
+--- a/calm-hub-ui/src/visualizer/components/reactflow/DeploymentPanel.test.tsx
++++ /dev/null
+@@ -1,158 +0,0 @@
+-import { render, screen, fireEvent } from '@testing-library/react';
+-import { describe, it, expect } from 'vitest';
+-import { DeploymentPanel } from './DeploymentPanel';
+-import type { DeploymentDecorator } from '../../contracts/contracts.js';
+-
+-const mockDecorators: DeploymentDecorator[] = [
+-    {
+-        schema: 'https://calm.finos.org/standards/deployment/1.0/deployment.decorator.standard.json',
+-        uniqueId: 'dep-1',
+-        type: 'deployment',
+-        target: ['/api/calm/namespaces/ns/architectures/arch/versions/1-0-0'],
+-        appliesTo: ['node-api', 'rel-api-db'],
+-        data: {
+-            status: 'completed',
+-            'start-time': '2024-03-01T10:00:00Z',
+-            'end-time': '2024-03-01T10:05:00Z',
+-            'deployment-details': 'https://ci.example.com/builds/1',
+-            notes: 'Routine release',
+-        },
+-    },
+-    {
+-        schema: 'https://calm.finos.org/standards/deployment/1.0/deployment.decorator.standard.json',
+-        uniqueId: 'dep-2',
+-        type: 'deployment',
+-        target: ['/api/calm/namespaces/ns/architectures/arch/versions/1-0-0'],
+-        appliesTo: ['node-db'],
+-        data: {
+-            status: 'failed',
+-            'start-time': '2024-02-15T09:00:00Z',
+-            'end-time': '2024-02-15T09:02:00Z',
+-        },
+-    },
+-    {
+-        schema: 'https://calm.finos.org/standards/deployment/1.0/deployment.decorator.standard.json',
+-        uniqueId: 'dep-3',
+-        type: 'deployment',
+-        target: ['/api/calm/namespaces/ns/architectures/arch/versions/1-0-0'],
+-        appliesTo: ['node-api'],
+-        data: {
+-            status: 'in-progress',
+-            'start-time': '2024-04-01T08:00:00Z',
+-        },
+-    },
+-];
+-
+-describe('DeploymentPanel', () => {
+-    it('renders empty state when no decorators are provided', () => {
+-        render(<DeploymentPanel decorators={[]} />);
+-
+-        expect(screen.getByText('No deployment history found for this architecture.')).toBeInTheDocument();
+-    });
+-
+-    it('renders the history list with each deployment', () => {
+-        render(<DeploymentPanel decorators={mockDecorators} />);
+-
+-        expect(screen.getAllByText(/completed|failed|in-progress/i).length).toBeGreaterThan(0);
+-    });
+-
+-    it('renders summary section with total count', () => {
+-        render(<DeploymentPanel decorators={mockDecorators} />);
+-
+-        expect(screen.getByText('3')).toBeInTheDocument();
+-    });
+-
+-    it('renders history label with count', () => {
+-        render(<DeploymentPanel decorators={mockDecorators} />);
+-
+-        expect(screen.getByText(/History \(3\)/)).toBeInTheDocument();
+-    });
+-
+-    it('shows detail view for the first (most recent) deployment by default', () => {
+-        render(<DeploymentPanel decorators={mockDecorators} />);
+-
+-        // dep-3 is the most recent (2024-04-01). Its uniqueId is shown in the detail view header.
+-        expect(screen.getByText('dep-3')).toBeInTheDocument();
+-    });
+-
+-    it('switches detail view when clicking a different history item', () => {
+-        render(<DeploymentPanel decorators={mockDecorators} />);
+-
+-        const historyButtons = screen.getAllByRole('button');
+-        fireEvent.click(historyButtons[historyButtons.length - 1]);
+-
+-        expect(screen.getByText(/Started/i)).toBeInTheDocument();
+-    });
+-
+-    it('renders link to deployment when deployment-details is present', () => {
+-        render(<DeploymentPanel decorators={mockDecorators} />);
+-
+-        const historyButtons = screen.getAllByRole('button');
+-        fireEvent.click(historyButtons[1]); // second item in sorted list
+-
+-        const link = screen.queryByRole('link', { name: /deployment/i });
+-        if (link) {
+-            expect(link).toHaveAttribute('href', 'https://ci.example.com/builds/1');
+-        }
+-    });
+-
+-    it('renders filter bar with status options', () => {
+-        render(<DeploymentPanel decorators={mockDecorators} />);
+-
+-        expect(screen.getByRole('button', { name: /all/i })).toBeInTheDocument();
+-    });
+-
+-    it('filters list by status when a status filter is clicked', () => {
+-        render(<DeploymentPanel decorators={mockDecorators} />);
+-
+-        fireEvent.click(screen.getByRole('button', { name: 'failed' }));
+-
+-        expect(screen.getByText(/History \(1 of 3\)/)).toBeInTheDocument();
+-    });
+-
+-    it('clears filter when Clear button is clicked', () => {
+-        render(<DeploymentPanel decorators={mockDecorators} />);
+-
+-        fireEvent.click(screen.getByRole('button', { name: 'failed' }));
+-        expect(screen.getByText(/History \(1 of 3\)/)).toBeInTheDocument();
+-
+-        fireEvent.click(screen.getByRole('button', { name: /clear/i }));
+-        expect(screen.getByText(/History \(3\)/)).toBeInTheDocument();
+-    });
+-
+-    it('shows no-match message when filters yield zero results', () => {
+-        render(<DeploymentPanel decorators={mockDecorators} />);
+-
+-        // Filter by node-db (only dep-2/failed applies) then by 'completed' status — nothing matches both
+-        fireEvent.change(screen.getByRole('combobox', { name: /filter by component/i }), { target: { value: 'node-db' } });
+-        fireEvent.click(screen.getByRole('button', { name: 'completed' }));
+-
+-        expect(screen.getByText('No deployments match the current filters.')).toBeInTheDocument();
+-    });
+-
+-    it('renders component filter dropdown when decorators have appliesTo', () => {
+-        render(<DeploymentPanel decorators={mockDecorators} />);
+-
+-        expect(screen.getByRole('combobox', { name: /filter by component/i })).toBeInTheDocument();
+-    });
+-
+-    it('renders deployed components in detail view', () => {
+-        render(<DeploymentPanel decorators={mockDecorators} />);
+-
+-        expect(screen.getByText('Deployed Components')).toBeInTheDocument();
+-    });
+-
+-    it('renders notes when present in deployment data', () => {
+-        render(<DeploymentPanel decorators={mockDecorators} />);
+-
+-        const historyButtons = screen.getAllByRole('button');
+-        for (const btn of historyButtons) {
+-            if (btn.textContent?.includes('completed')) {
+-                fireEvent.click(btn);
+-                break;
+-            }
+-        }
+-
+-        expect(screen.getByText('Routine release')).toBeInTheDocument();
+-    });
+-});
+diff --git a/calm-hub-ui/src/visualizer/components/reactflow/DeploymentPanel.tsx b/calm-hub-ui/src/visualizer/components/reactflow/DeploymentPanel.tsx
+deleted file mode 100644
+index 82be434..0000000
+--- a/calm-hub-ui/src/visualizer/components/reactflow/DeploymentPanel.tsx
++++ /dev/null
+@@ -1,167 +0,0 @@
+-import { useState, useMemo } from 'react';
+-import { THEME } from './theme.js';
+-import type { DeploymentPanelProps } from '../../contracts/contracts.js';
+-import {
+-    SummarySection,
+-    FilterBar,
+-    DeploymentDetail,
+-    sortedByStartTime,
+-    type Filters,
+-    STATUS_STYLES,
+-} from './deployment-panel/index.js';
+-
+-export function DeploymentPanel({ decorators }: DeploymentPanelProps) {
+-    const sorted = sortedByStartTime(decorators ?? []);
+-    const [selectedIndex, setSelectedIndex] = useState<number>(0);
+-    const [filters, setFilters] = useState<Filters>({ status: '', component: '' });
+-
+-    const statusOptions = useMemo(() => {
+-        const seen = new Set<string>();
+-        sorted.forEach((dec) => {
+-            const s = dec.data.status;
+-            if (s) seen.add(s);
+-        });
+-        return Array.from(seen);
+-    }, [sorted]);
+-
+-    const componentOptions = useMemo(() => {
+-        const seen = new Set<string>();
+-        sorted.forEach((dec) => (dec.appliesTo ?? []).forEach((id) => seen.add(id)));
+-        return Array.from(seen);
+-    }, [sorted]);
+-
+-    const filtered = useMemo(() => {
+-        return sorted.filter((dec) => {
+-            if (filters.status && dec.data.status !== filters.status) return false;
+-            if (filters.component && !dec.appliesTo?.includes(filters.component)) return false;
+-            return true;
+-        });
+-    }, [sorted, filters]);
+-
+-    const handleFiltersChange = (f: Filters) => {
+-        setFilters(f);
+-        setSelectedIndex(0);
+-    };
+-
+-    if (sorted.length === 0) {
+-        return (
+-            <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: THEME.colors.muted, fontSize: '13px', fontStyle: 'italic' }}>
+-                No deployment history found for this architecture.
+-            </div>
+-        );
+-    }
+-
+-    const selected = filtered[selectedIndex] ?? filtered[0];
+-
+-    return (
+-        <div
+-            style={{
+-                display: 'flex',
+-                flexDirection: 'column',
+-                height: '100%',
+-                border: `1px solid ${THEME.colors.border}`,
+-                borderRadius: '8px',
+-                overflow: 'hidden',
+-                background: THEME.colors.backgroundSecondary,
+-            }}
+-        >
+-            <SummarySection decorators={sorted} />
+-            <FilterBar
+-                filters={filters}
+-                onChange={handleFiltersChange}
+-                statusOptions={statusOptions}
+-                componentOptions={componentOptions}
+-            />
+-
+-            <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+-                {/* History list */}
+-                <div
+-                    style={{
+-                        width: '220px',
+-                        flexShrink: 0,
+-                        borderRight: `1px solid ${THEME.colors.border}`,
+-                        display: 'flex',
+-                        flexDirection: 'column',
+-                        overflow: 'hidden',
+-                    }}
+-                >
+-                    <div
+-                        style={{
+-                            padding: '10px 12px',
+-                            fontSize: '11px',
+-                            fontWeight: 600,
+-                            color: THEME.colors.muted,
+-                            textTransform: 'uppercase',
+-                            letterSpacing: '0.05em',
+-                            borderBottom: `1px solid ${THEME.colors.border}`,
+-                            background: THEME.colors.card,
+-                        }}
+-                    >
+-                        History ({filtered.length}{filtered.length !== sorted.length ? ` of ${sorted.length}` : ''})
+-                    </div>
+-                    <div style={{ flex: 1, overflow: 'auto' }}>
+-                        {filtered.length === 0 ? (
+-                            <div style={{ padding: '16px 12px', fontSize: '12px', color: THEME.colors.muted, fontStyle: 'italic' }}>
+-                                No deployments match the current filters.
+-                            </div>
+-                        ) : (
+-                            filtered.map((decorator, index) => {
+-                                const isSelected = index === selectedIndex;
+-                                const statusStyle = STATUS_STYLES[decorator.data.status];
+-
+-                                return (
+-                                    <button
+-                                        key={decorator.uniqueId ?? index}
+-                                        onClick={() => setSelectedIndex(index)}
+-                                        style={{
+-                                            display: 'flex',
+-                                            flexDirection: 'column',
+-                                            gap: '4px',
+-                                            width: '100%',
+-                                            padding: '10px 12px',
+-                                            borderTop: 'none',
+-                                            borderRight: 'none',
+-                                            borderBottom: `1px solid ${THEME.colors.border}`,
+-                                            borderLeft: isSelected ? `3px solid ${THEME.colors.accent}` : '3px solid transparent',
+-                                            background: isSelected ? `${THEME.colors.accent}18` : 'transparent',
+-                                            cursor: 'pointer',
+-                                            textAlign: 'left',
+-                                        }}
+-                                    >
+-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+-                                            <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: statusStyle.dot, flexShrink: 0 }} />
+-                                            <span
+-                                                style={{
+-                                                    fontSize: '12px',
+-                                                    fontWeight: isSelected ? 600 : 400,
+-                                                    color: isSelected ? THEME.colors.accent : THEME.colors.foreground,
+-                                                    textTransform: 'capitalize',
+-                                                }}
+-                                            >
+-                                                {decorator.data.status}
+-                                            </span>
+-                                        </div>
+-                                        <span style={{ fontSize: '11px', color: THEME.colors.muted, paddingLeft: '14px' }}>
+-                                            {new Date(decorator.data['start-time']).toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+-                                        </span>
+-                                    </button>
+-                                );
+-                            })
+-                        )}
+-                    </div>
+-                </div>
+-
+-                {/* Detail view */}
+-                <div style={{ flex: 1, overflow: 'hidden', background: THEME.colors.card }}>
+-                    {selected ? (
+-                        <DeploymentDetail decorator={selected} />
+-                    ) : (
+-                        <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: THEME.colors.muted, fontSize: '13px', fontStyle: 'italic' }}>
+-                            Select a deployment to view details.
+-                        </div>
+-                    )}
+-                </div>
+-            </div>
+-        </div>
+-    );
+-}
+diff --git a/calm-hub-ui/src/visualizer/components/reactflow/deployment-panel/DeploymentDetail.tsx b/calm-hub-ui/src/visualizer/components/reactflow/deployment-panel/DeploymentDetail.tsx
+deleted file mode 100644
+index 9cf3a8d..0000000
+--- a/calm-hub-ui/src/visualizer/components/reactflow/deployment-panel/DeploymentDetail.tsx
++++ /dev/null
+@@ -1,132 +0,0 @@
+-import { IoOpenOutline } from 'react-icons/io5';
+-import { THEME } from '../theme.js';
+-import type { DeploymentDecorator } from '../../../contracts/contracts.js';
+-import { formatDateTime } from './deployment-types.js';
+-import { StatusBadge } from './StatusBadge.js';
+-import { ScopeSection } from './ScopeSection.js';
+-
+-const tdStyle: React.CSSProperties = {
+-    padding: '8px 12px',
+-    color: THEME.colors.foreground,
+-    borderBottom: `1px solid ${THEME.colors.border}`,
+-    lineHeight: '1.5',
+-};
+-
+-function TableRow({ label, value }: { label: string; value: string }) {
+-    return (
+-        <tr>
+-            <td style={{ ...tdStyle, width: '40%', fontWeight: 600, color: THEME.colors.muted, fontSize: '12px' }}>{label}</td>
+-            <td style={tdStyle}>{value}</td>
+-        </tr>
+-    );
+-}
+-
+-export function DeploymentDetail({ decorator }: { decorator: DeploymentDecorator }) {
+-    const d = decorator.data;
+-    const extraEntries = Object.entries(d).filter(
+-        ([k]) => !['start-time', 'end-time', 'status', 'deployment-details', 'notes'].includes(k)
+-    );
+-
+-    return (
+-        <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+-            <div
+-                style={{
+-                    padding: '14px 16px',
+-                    borderBottom: `1px solid ${THEME.colors.border}`,
+-                    background: THEME.colors.backgroundSecondary,
+-                    display: 'flex',
+-                    alignItems: 'center',
+-                    justifyContent: 'space-between',
+-                    gap: '8px',
+-                    flexWrap: 'wrap',
+-                }}
+-            >
+-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+-                    <StatusBadge status={d.status} />
+-                    {decorator.uniqueId && (
+-                        <span style={{ fontSize: '12px', color: THEME.colors.muted, fontFamily: 'monospace' }}>
+-                            {decorator.uniqueId}
+-                        </span>
+-                    )}
+-                </div>
+-                {d['deployment-details'] ? (
+-                    <a
+-                        href={d['deployment-details']}
+-                        target="_blank"
+-                        rel="noopener noreferrer"
+-                        style={{
+-                            display: 'inline-flex',
+-                            alignItems: 'center',
+-                            gap: '5px',
+-                            fontSize: '12px',
+-                            fontWeight: 600,
+-                            padding: '6px 14px',
+-                            borderRadius: '6px',
+-                            background: '#2563eb',
+-                            color: '#ffffff',
+-                            textDecoration: 'none',
+-                            whiteSpace: 'nowrap',
+-                        }}
+-                    >
+-                        <IoOpenOutline style={{ width: '13px', height: '13px' }} />
+-                        Deployment
+-                    </a>
+-                ) : (
+-                    <span
+-                        title="Deployment link not recorded"
+-                        style={{
+-                            display: 'inline-flex',
+-                            alignItems: 'center',
+-                            gap: '5px',
+-                            fontSize: '12px',
+-                            fontWeight: 600,
+-                            padding: '6px 14px',
+-                            borderRadius: '6px',
+-                            background: 'var(--calm-chip-disabled-bg)',
+-                            color: 'var(--calm-chip-disabled-fg)',
+-                            whiteSpace: 'nowrap',
+-                            cursor: 'default',
+-                        }}
+-                    >
+-                        <IoOpenOutline style={{ width: '13px', height: '13px' }} />
+-                        Deployment Details
+-                    </span>
+-                )}
+-            </div>
+-
+-            <div style={{ flex: 1, overflow: 'auto', padding: '16px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+-                    <tbody>
+-                        <TableRow label="Started" value={formatDateTime(d['start-time'])} />
+-                        {d['end-time'] && <TableRow label="Completed" value={formatDateTime(d['end-time'])} />}
+-                        {d.notes && <TableRow label="Notes" value={d.notes} />}
+-                    </tbody>
+-                </table>
+-
+-                {decorator.appliesTo && decorator.appliesTo.length > 0 && (
+-                    <ScopeSection appliesTo={decorator.appliesTo} />
+-                )}
+-
+-                {extraEntries.length > 0 && (
+-                    <>
+-                        <div style={{ fontSize: '11px', fontWeight: 600, color: THEME.colors.muted, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+-                            Additional Information
+-                        </div>
+-                        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+-                            <tbody>
+-                                {extraEntries.map(([key, val], i) => (
+-                                    <tr key={key} style={{ background: i % 2 === 0 ? THEME.colors.backgroundSecondary : THEME.colors.card }}>
+-                                        <td style={{ ...tdStyle, fontFamily: 'monospace', color: THEME.colors.muted }}>{key}</td>
+-                                        <td style={{ ...tdStyle, wordBreak: 'break-word', whiteSpace: typeof val === 'object' ? 'pre-wrap' : 'normal', fontFamily: typeof val === 'object' ? 'monospace' : 'inherit' }}>
+-                                            {typeof val === 'object' ? JSON.stringify(val, null, 2) : String(val ?? '—')}
+-                                        </td>
+-                                    </tr>
+-                                ))}
+-                            </tbody>
+-                        </table>
+-                    </>
+-                )}
+-            </div>
+-        </div>
+-    );
+-}
+diff --git a/calm-hub-ui/src/visualizer/components/reactflow/deployment-panel/FilterBar.tsx b/calm-hub-ui/src/visualizer/components/reactflow/deployment-panel/FilterBar.tsx
+deleted file mode 100644
+index 21ea61a..0000000
+--- a/calm-hub-ui/src/visualizer/components/reactflow/deployment-panel/FilterBar.tsx
++++ /dev/null
+@@ -1,132 +0,0 @@
+-import React from 'react';
+-import { THEME } from '../theme.js';
+-import { STATUS_STYLES, type Filters, type DeploymentStatus } from './deployment-types.js';
+-
+-interface FilterBarProps {
+-    filters: Filters;
+-    onChange: (f: Filters) => void;
+-    statusOptions: string[];
+-    componentOptions: string[];
+-}
+-
+-export function FilterBar({ filters, onChange, statusOptions, componentOptions }: FilterBarProps) {
+-    if (statusOptions.length === 0 && componentOptions.length === 0) return null;
+-
+-    const hasActiveFilter = filters.status || filters.component;
+-
+-    const selectStyle: React.CSSProperties = {
+-        fontSize: '11px',
+-        padding: '4px 8px',
+-        borderRadius: '20px',
+-        border: `1px solid ${THEME.colors.border}`,
+-        background: THEME.colors.card,
+-        color: THEME.colors.foreground,
+-        cursor: 'pointer',
+-        appearance: 'none' as React.CSSProperties['appearance'],
+-        paddingRight: '20px',
+-    };
+-
+-    return (
+-        <div
+-            style={{
+-                display: 'flex',
+-                gap: '12px',
+-                padding: '8px 14px',
+-                borderBottom: `1px solid ${THEME.colors.border}`,
+-                background: THEME.colors.card,
+-                flexWrap: 'wrap',
+-                alignItems: 'center',
+-            }}
+-        >
+-            {statusOptions.length > 0 && (
+-                <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+-                    <button
+-                        onClick={() => onChange({ ...filters, status: '' })}
+-                        style={{
+-                            fontSize: '11px',
+-                            fontWeight: 600,
+-                            padding: '3px 10px',
+-                            borderRadius: '20px',
+-                            border: `1px solid ${filters.status === '' ? THEME.colors.accent : THEME.colors.border}`,
+-                            background: filters.status === '' ? THEME.colors.accent : 'transparent',
+-                            color: filters.status === '' ? '#fff' : THEME.colors.muted,
+-                            cursor: 'pointer',
+-                            transition: 'all 0.1s',
+-                        }}
+-                    >
+-                        All
+-                    </button>
+-                    {statusOptions.map((s) => {
+-                        const style = STATUS_STYLES[s as DeploymentStatus];
+-                        const isActive = filters.status === s;
+-                        return (
+-                            <button
+-                                key={s}
+-                                onClick={() => onChange({ ...filters, status: isActive ? '' : s })}
+-                                style={{
+-                                    display: 'inline-flex',
+-                                    alignItems: 'center',
+-                                    gap: '5px',
+-                                    fontSize: '11px',
+-                                    fontWeight: 600,
+-                                    padding: '3px 10px',
+-                                    borderRadius: '20px',
+-                                    border: `1px solid ${isActive ? (style?.dot ?? THEME.colors.accent) : THEME.colors.border}`,
+-                                    background: isActive ? (style?.background ?? THEME.colors.backgroundSecondary) : 'transparent',
+-                                    color: isActive ? (style?.color ?? THEME.colors.foreground) : THEME.colors.muted,
+-                                    cursor: 'pointer',
+-                                    textTransform: 'capitalize',
+-                                    transition: 'all 0.1s',
+-                                }}
+-                            >
+-                                {style && <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: style.dot, flexShrink: 0 }} />}
+-                                {s}
+-                            </button>
+-                        );
+-                    })}
+-                </div>
+-            )}
+-
+-            {statusOptions.length > 0 && componentOptions.length > 0 && (
+-                <div style={{ width: '1px', height: '20px', background: THEME.colors.border }} />
+-            )}
+-
+-            {componentOptions.length > 0 && (
+-                <div style={{ position: 'relative' }}>
+-                    <select
+-                        style={{
+-                            ...selectStyle,
+-                            borderColor: filters.component ? THEME.colors.accent : THEME.colors.border,
+-                            color: filters.component ? THEME.colors.accent : THEME.colors.muted,
+-                        }}
+-                        value={filters.component}
+-                        onChange={(e) => onChange({ ...filters, component: e.target.value })}
+-                        aria-label="Filter by component"
+-                    >
+-                        <option value="">Components</option>
+-                        {componentOptions.map((c) => <option key={c} value={c}>{c}</option>)}
+-                    </select>
+-                    <span style={{ position: 'absolute', right: '7px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none', fontSize: '9px', color: THEME.colors.muted }}>▾</span>
+-                </div>
+-            )}
+-
+-            {hasActiveFilter && (
+-                <button
+-                    onClick={() => onChange({ status: '', component: '' })}
+-                    style={{
+-                        marginLeft: 'auto',
+-                        fontSize: '11px',
+-                        padding: '3px 10px',
+-                        borderRadius: '20px',
+-                        border: `1px solid ${THEME.colors.border}`,
+-                        background: 'transparent',
+-                        color: THEME.colors.muted,
+-                        cursor: 'pointer',
+-                    }}
+-                >
+-                    Clear
+-                </button>
+-            )}
+-        </div>
+-    );
+-}
+diff --git a/calm-hub-ui/src/visualizer/components/reactflow/deployment-panel/ScopeSection.tsx b/calm-hub-ui/src/visualizer/components/reactflow/deployment-panel/ScopeSection.tsx
+deleted file mode 100644
+index 11b9620..0000000
+--- a/calm-hub-ui/src/visualizer/components/reactflow/deployment-panel/ScopeSection.tsx
++++ /dev/null
+@@ -1,36 +0,0 @@
+-import { THEME } from '../theme.js';
+-
+-function ComponentBadge({ id }: { id: string }) {
+-    return (
+-        <span
+-            style={{
+-                display: 'inline-flex',
+-                alignItems: 'center',
+-                fontSize: '12px',
+-                padding: '3px 8px',
+-                borderRadius: '4px',
+-                background: THEME.colors.backgroundSecondary,
+-                color: THEME.colors.foreground,
+-                fontFamily: 'monospace',
+-                border: `1px solid ${THEME.colors.border}`,
+-            }}
+-        >
+-            {id}
+-        </span>
+-    );
+-}
+-
+-export function ScopeSection({ appliesTo }: { appliesTo: string[] }) {
+-    if (!appliesTo || appliesTo.length === 0) return null;
+-
+-    return (
+-        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+-            <div style={{ fontSize: '11px', fontWeight: 600, color: THEME.colors.muted, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+-                Deployed Components
+-            </div>
+-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+-                {appliesTo.map((id) => <ComponentBadge key={id} id={id} />)}
+-            </div>
+-        </div>
+-    );
+-}
+diff --git a/calm-hub-ui/src/visualizer/components/reactflow/deployment-panel/StatusBadge.tsx b/calm-hub-ui/src/visualizer/components/reactflow/deployment-panel/StatusBadge.tsx
+deleted file mode 100644
+index 9e14580..0000000
+--- a/calm-hub-ui/src/visualizer/components/reactflow/deployment-panel/StatusBadge.tsx
++++ /dev/null
+@@ -1,27 +0,0 @@
+-import type { DeploymentStatus } from './deployment-types.js';
+-import { STATUS_STYLES } from './deployment-types.js';
+-
+-export function StatusBadge({ status }: { status?: DeploymentStatus }) {
+-    const style = status ? STATUS_STYLES[status] : STATUS_STYLES.pending;
+-    return (
+-        <span
+-            style={{
+-                display: 'inline-flex',
+-                alignItems: 'center',
+-                gap: '5px',
+-                fontSize: '11px',
+-                fontWeight: 600,
+-                padding: '3px 8px',
+-                borderRadius: '12px',
+-                background: style.background,
+-                color: style.color,
+-                textTransform: 'uppercase',
+-                letterSpacing: '0.04em',
+-                whiteSpace: 'nowrap',
+-            }}
+-        >
+-            <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: style.dot, flexShrink: 0 }} />
+-            {status ?? 'unknown'}
+-        </span>
+-    );
+-}
+diff --git a/calm-hub-ui/src/visualizer/components/reactflow/deployment-panel/SummarySection.tsx b/calm-hub-ui/src/visualizer/components/reactflow/deployment-panel/SummarySection.tsx
+deleted file mode 100644
+index 0251ec6..0000000
+--- a/calm-hub-ui/src/visualizer/components/reactflow/deployment-panel/SummarySection.tsx
++++ /dev/null
+@@ -1,120 +0,0 @@
+-import { THEME } from '../theme.js';
+-import type { DeploymentDecorator } from '../../../contracts/contracts.js';
+-import {
+-    STATUS_STYLES,
+-    avgDuration,
+-    latestDeployment,
+-    formatDateTime,
+-    relativeTime,
+-    formatDuration,
+-} from './deployment-types.js';
+-
+-function StatCard({ label, value, accent, sub }: { label: string; value: string | number; accent?: string; sub?: string }) {
+-    return (
+-        <div
+-            style={{
+-                display: 'flex',
+-                flexDirection: 'column',
+-                justifyContent: 'space-between',
+-                padding: '10px 14px',
+-                background: THEME.colors.card,
+-                borderRadius: '6px',
+-                border: `1px solid ${THEME.colors.border}`,
+-                minWidth: '76px',
+-                gap: '4px',
+-            }}
+-        >
+-            <span style={{ fontSize: '20px', fontWeight: 700, color: accent ?? THEME.colors.foreground, lineHeight: 1 }}>
+-                {value}
+-            </span>
+-            <div>
+-                <div style={{ fontSize: '10px', fontWeight: 600, color: THEME.colors.muted, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+-                    {label}
+-                </div>
+-                {sub && <div style={{ fontSize: '10px', color: THEME.colors.muted, marginTop: '1px' }}>{sub}</div>}
+-            </div>
+-        </div>
+-    );
+-}
+-
+-export function SummarySection({ decorators }: { decorators: DeploymentDecorator[] }) {
+-    const total      = decorators.length;
+-    const completed  = decorators.filter((d) => d.data.status === 'completed').length;
+-    const failed     = decorators.filter((d) => d.data.status === 'failed').length;
+-    const inProgress = decorators.filter((d) => d.data.status === 'in-progress').length;
+-
+-    const settled = total - inProgress;
+-    const successRate = settled > 0 ? Math.round((completed / settled) * 100) : null;
+-    const successColor = successRate === null ? undefined
+-        : successRate >= 80 ? '#15803d'
+-        : successRate >= 50 ? '#92400e'
+-        : '#b91c1c';
+-
+-    const avg = avgDuration(decorators);
+-    const latest = latestDeployment(decorators);
+-    const latestData = latest ? latest.data : null;
+-    const latestStatus = latestData?.status;
+-    const latestStyle = latestStatus ? STATUS_STYLES[latestStatus] : null;
+-    const lastStart = latestData?.['start-time'];
+-
+-    return (
+-        <div
+-            style={{
+-                padding: '12px 14px',
+-                borderBottom: `1px solid ${THEME.colors.border}`,
+-                background: THEME.colors.backgroundSecondary,
+-                display: 'flex',
+-                gap: '8px',
+-                alignItems: 'stretch',
+-                flexWrap: 'wrap',
+-            }}
+-        >
+-            <StatCard label="Total" value={total} />
+-            <StatCard label="Completed" value={completed} accent="#15803d" />
+-            <StatCard label="Failed" value={failed} accent="#b91c1c" />
+-            {inProgress > 0 && <StatCard label="In Progress" value={inProgress} accent="#1d4ed8" />}
+-            {successRate !== null && <StatCard label="Success Rate" value={`${successRate}%`} accent={successColor} sub={`${settled} settled`} />}
+-            {avg !== '—' && <StatCard label="Avg Duration" value={avg} sub="completed runs" />}
+-
+-            <div style={{ width: '1px', background: THEME.colors.border, alignSelf: 'stretch', margin: '0 4px' }} />
+-
+-            {latest && (
+-                <div
+-                    style={{
+-                        display: 'flex',
+-                        flexDirection: 'column',
+-                        justifyContent: 'space-between',
+-                        padding: '10px 14px',
+-                        background: THEME.colors.card,
+-                        borderRadius: '6px',
+-                        border: `1px solid ${THEME.colors.border}`,
+-                        gap: '6px',
+-                        flex: 1,
+-                        minWidth: '160px',
+-                    }}
+-                >
+-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', justifyContent: 'space-between' }}>
+-                        <span style={{ fontSize: '10px', fontWeight: 600, color: THEME.colors.muted, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+-                            Latest Deployment
+-                        </span>
+-                        {latestStyle && (
+-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '10px', fontWeight: 700, color: latestStyle.color, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+-                                <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: latestStyle.dot, flexShrink: 0 }} />
+-                                {latestStatus}
+-                            </span>
+-                        )}
+-                    </div>
+-                    <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px' }}>
+-                        <span style={{ fontSize: '16px', fontWeight: 700, color: THEME.colors.foreground }}>{relativeTime(lastStart)}</span>
+-                        <span style={{ fontSize: '11px', color: THEME.colors.muted }}>{formatDateTime(lastStart)}</span>
+-                    </div>
+-                    {latestData?.['end-time'] && latestData['start-time'] && (
+-                        <span style={{ fontSize: '11px', color: THEME.colors.muted }}>
+-                            Duration: {formatDuration(new Date(latestData['end-time']).getTime() - new Date(latestData['start-time']).getTime())}
+-                        </span>
+-                    )}
+-                </div>
+-            )}
+-        </div>
+-    );
+-}
+diff --git a/calm-hub-ui/src/visualizer/components/reactflow/deployment-panel/deployment-types.ts b/calm-hub-ui/src/visualizer/components/reactflow/deployment-panel/deployment-types.ts
+deleted file mode 100644
+index 1ca1fe8..0000000
+--- a/calm-hub-ui/src/visualizer/components/reactflow/deployment-panel/deployment-types.ts
++++ /dev/null
+@@ -1,55 +0,0 @@
+-import type {
+-    DeploymentDecorator,
+-    DeploymentDecoratorData,
+-    DeploymentStatus,
+-} from '../../../contracts/contracts.js';
+-import {
+-    avgDuration,
+-    formatDateTime,
+-    formatDuration,
+-    latestByStartTime,
+-    relativeTime,
+-    sortedByStartTime,
+-} from '../utils/timeUtils.js';
+-
+-export type DeploymentData = DeploymentDecoratorData;
+-
+-export interface Filters {
+-    status: string;
+-    component: string;
+-}
+-
+-/** The wash and label follow the theme; the dot is chromatic and reads on both. */
+-export const STATUS_STYLES: Record<DeploymentStatus, { background: string; color: string; dot: string }> = {
+-    completed: {
+-        background: 'var(--calm-status-completed-bg)',
+-        color: 'var(--calm-status-completed-fg)',
+-        dot: '#16a34a',
+-    },
+-    failed: {
+-        background: 'var(--calm-status-failed-bg)',
+-        color: 'var(--calm-status-failed-fg)',
+-        dot: '#dc2626',
+-    },
+-    'in-progress': {
+-        background: 'var(--calm-status-inprogress-bg)',
+-        color: 'var(--calm-status-inprogress-fg)',
+-        dot: '#2563eb',
+-    },
+-    pending: {
+-        background: 'var(--calm-status-pending-bg)',
+-        color: 'var(--calm-status-pending-fg)',
+-        dot: '#6b7280',
+-    },
+-    'rolled-back': {
+-        background: 'var(--calm-status-rolledback-bg)',
+-        color: 'var(--calm-status-rolledback-fg)',
+-        dot: '#d97706',
+-    },
+-};
+-
+-export { avgDuration, formatDateTime, formatDuration, relativeTime, sortedByStartTime };
+-
+-export function latestDeployment(decorators: DeploymentDecorator[]): DeploymentDecorator | undefined {
+-    return latestByStartTime(decorators);
+-}
+diff --git a/calm-hub-ui/src/visualizer/components/reactflow/deployment-panel/index.ts b/calm-hub-ui/src/visualizer/components/reactflow/deployment-panel/index.ts
+deleted file mode 100644
+index c932384..0000000
+--- a/calm-hub-ui/src/visualizer/components/reactflow/deployment-panel/index.ts
++++ /dev/null
+@@ -1,23 +0,0 @@
+-export { StatusBadge } from './StatusBadge.js';
+-export { SummarySection } from './SummarySection.js';
+-export { FilterBar } from './FilterBar.js';
+-export { ScopeSection } from './ScopeSection.js';
+-export { DeploymentDetail } from './DeploymentDetail.js';
+-export {
+-    STATUS_STYLES,
+-    sortedByStartTime,
+-    formatDateTime,
+-    type DeploymentData,
+-    type Filters,
+-} from './deployment-types.js';
+-
+-export {
+-    avgDuration,
+-    formatDuration,
+-    latestByStartTime,
+-    relativeTime,
+-    type Duration,
+-    type StartTime,
+-} from '../utils/timeUtils.js';
+-
+-export type { DeploymentStatus } from '../../../contracts/contracts.js';
+diff --git a/calm-hub-ui/src/visualizer/contracts/contracts.ts b/calm-hub-ui/src/visualizer/contracts/contracts.ts
+index f7529b1..0d083e1 100644
+--- a/calm-hub-ui/src/visualizer/contracts/contracts.ts
++++ b/calm-hub-ui/src/visualizer/contracts/contracts.ts
+@@ -57,7 +57,6 @@ export type {
+     DeploymentStatus,
+     DeploymentDecoratorData,
+     DeploymentDecorator,
+-    DeploymentPanelProps,
+     ControlEvaluationStatus,
+     ControlEvaluationFinding,
+     ControlEvaluationDecoratorData,
+diff --git a/calm-hub-ui/src/visualizer/contracts/decorator-contracts.ts b/calm-hub-ui/src/visualizer/contracts/decorator-contracts.ts
+index 4f403d2..fcbe371 100644
+--- a/calm-hub-ui/src/visualizer/contracts/decorator-contracts.ts
++++ b/calm-hub-ui/src/visualizer/contracts/decorator-contracts.ts
+@@ -25,10 +25,6 @@ export interface DeploymentDecorator extends Decorator {
+     data: DeploymentDecoratorData;
+ }
+ 
+-export interface DeploymentPanelProps {
+-    decorators: DeploymentDecorator[];
+-}
+-
+ export type ControlEvaluationStatus = 'met' | 'not-met' | 'not-applicable';
+ 
+ export interface ControlEvaluationFinding {
+diff --git a/calm-hub/EXTENSIONS.md b/calm-hub/EXTENSIONS.md
+index 6753754..2b8cc8d 100644
+--- a/calm-hub/EXTENSIONS.md
++++ b/calm-hub/EXTENSIONS.md
+@@ -28,7 +28,8 @@ PEM. Keys can be file paths or PEM values. Keep the private key secret. Provider
+ verify `X-Calm-Hub-Identity` against `/api/calm/auth/jwks`, including audience,
+ expiry, method, canonical path/query and body digest. These assertions are not Hub
+ credentials. The default lifetime is 60 seconds;
+-`calm.extensions.identity-lifetime-seconds` accepts 1–300.
++`calm.extensions.identity-lifetime-seconds` accepts 1–300. Invalid lifetimes stop
++Hub at startup, before any provider request.
+ 
+ Routed extensions need authentication, a backend and signing keys. HTTP is allowed
+ only for loopback unless `calm.extensions.allow-http=true`. Local no-auth testing
+@@ -61,6 +62,8 @@ write failed: inspect provider state before retrying.
+ With MCP enabled, commands appear as `ext_<id>_<command>` tools. Follow tools/list
+ pagination. Tools validate local-reference JSON Schema 2020-12 inputs and outputs;
+ remote references are not supported. Incompatible tools are omitted with a warning.
++Non-object outputs use the same `{"result":value}` envelope in structured content
++and JSON text. Commands without an output schema return text.
+ Scope checks run before input validation. Read-only mode hides mutating commands,
+ contributions and built-in tools and refuses stale calls. Explicit readOnly POSTs
+ remain available. Chat and search-provider declarations are discoverable only.
+@@ -104,6 +107,10 @@ REST `GET .../decorators/{id}/history` and MCP `getDecoratorHistory` return the
+ chain newest first from any revision ID. Current lists omit superseded entries;
+ old IDs remain readable. Hub owns UTC millisecond timestamps and history links.
+ Caller-supplied metadata is rejected. Legacy creation times are not invented.
+-Known Hub schemas (core schemas and registered standards) are validated offline;
+-unknown schema IDs are accepted. Deleting a complete chain requires global_admin
++Known Hub schemas (bundled releases, stored core schemas and registered standards)
++are validated offline, including schema fragments. Bundled releases do not need
++database seeding. Unknown schema IDs are accepted. MongoDB stores new decorator
++data as opaque JSON bytes so BSON numeric limits and extended-JSON syntax cannot
++change it. Existing BSON documents remain readable.
++Deleting a complete chain requires global_admin
+ and refuses a concurrent replacement. GitHub storage refuses writes with 501.
+diff --git a/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionRegistry.java b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionRegistry.java
+index 361d786..462d38f 100644
+--- a/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionRegistry.java
++++ b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionRegistry.java
+@@ -29,6 +29,10 @@ public class ExtensionRegistry {
+     }
+ 
+     void start(@Observes @jakarta.annotation.Priority(100) StartupEvent event) {
++        int lifetime = config.getOptionalValue("calm.extensions.identity-lifetime-seconds", Integer.class).orElse(60);
++        if (lifetime < 1 || lifetime > 300) {
++            throw new IllegalArgumentException("calm.extensions.identity-lifetime-seconds must be 1..300");
++        }
+         List<Installed> values = new ArrayList<>();
+         Set<String> ids = new HashSet<>();
+         install(ExtensionSchemas.resource("built-in.json"), "built-in", values, ids);
+diff --git a/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionSchemas.java b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionSchemas.java
+index 29f8b88..c864ea4 100644
+--- a/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionSchemas.java
++++ b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionSchemas.java
+@@ -13,7 +13,8 @@ import jakarta.ws.rs.BadRequestException;
+ import java.io.IOException;
+ 
+ public final class ExtensionSchemas {
+-    public static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
++    public static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
++            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+     private static final JsonSchemaFactory FACTORY = JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V202012);
+     public static final SchemaValidatorsConfig VALIDATION = SchemaValidatorsConfig.builder().pathType(PathType.JSON_POINTER).build();
+ 
+diff --git a/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionTools.java b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionTools.java
+index 9cbaee0..260fe59 100644
+--- a/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionTools.java
++++ b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionTools.java
+@@ -97,7 +97,7 @@ public class ExtensionTools {
+                 ExtensionSchemas.validate(command.path("output"), result);
+                 Object structured = result.isObject() ? ExtensionSchemas.JSON.convertValue(result, Map.class)
+                         : Collections.singletonMap("result", ExtensionSchemas.JSON.convertValue(result, Object.class));
+-                return new ToolResponse(false, List.of(new TextContent(text)), structured, Map.of());
++                return new ToolResponse(false, List.of(new TextContent(ExtensionSchemas.JSON.writeValueAsString(structured))), structured, Map.of());
+             }
+         } catch (WebApplicationException e) { return ToolResponse.error(e.getResponse().getStatus() + ": Extension request refused"); }
+         catch (Exception e) { return ToolResponse.error("Invalid extension arguments or output"); }
+diff --git a/calm-hub/src/main/java/org/finos/calm/services/DecoratorSchemas.java b/calm-hub/src/main/java/org/finos/calm/services/DecoratorSchemas.java
+index d8f6b18..aefe346 100644
+--- a/calm-hub/src/main/java/org/finos/calm/services/DecoratorSchemas.java
++++ b/calm-hub/src/main/java/org/finos/calm/services/DecoratorSchemas.java
+@@ -19,17 +19,20 @@ public class DecoratorSchemas {
+     @Inject CoreSchemaStore schemas;
+     @Inject org.finos.calm.store.NamespaceStore namespaces;
+     @Inject org.finos.calm.store.StandardStore standards;
++    private final CoreSchemaStore bundled = new org.finos.calm.store.classpath.ClasspathCoreSchemaStore();
+ 
+     public void validate(JsonNode value) {
+         Map<String, JsonNode> known = new HashMap<>();
+-        for (String version : schemas.getVersions()) {
+-            var documents = schemas.getSchemasForVersion(version);
+-            if (documents == null) continue;
+-            for (Object raw : documents.values()) {
+-                try {
+-                    JsonNode schema = raw instanceof String text ? ExtensionSchemas.JSON.readTree(text) : ExtensionSchemas.JSON.valueToTree(raw);
+-                    if (schema.path("$id").isTextual()) known.put(schema.path("$id").asText(), schema);
+-                } catch (java.io.IOException e) { throw new IllegalStateException("Invalid stored schema", e); }
++        for (CoreSchemaStore source : java.util.List.of(bundled, schemas)) {
++            for (String version : source.getVersions()) {
++                var documents = source.getSchemasForVersion(version);
++                if (documents == null) continue;
++                for (Object raw : documents.values()) {
++                    try {
++                        JsonNode schema = raw instanceof String text ? ExtensionSchemas.JSON.readTree(text) : ExtensionSchemas.JSON.valueToTree(raw);
++                        if (schema.path("$id").isTextual()) known.put(schema.path("$id").asText(), schema);
++                    } catch (java.io.IOException e) { throw new IllegalStateException("Invalid stored schema", e); }
++                }
+             }
+         }
+         for (var namespace : namespaces.getNamespaces()) {
+@@ -58,7 +61,8 @@ public class DecoratorSchemas {
+                     });
+                 })));
+         try {
+-            var errors = factory.getSchema(com.networknt.schema.SchemaLocation.of(id), ExtensionSchemas.VALIDATION).validate(value);
++            var reference = ExtensionSchemas.JSON.createObjectNode().put("$ref", id);
++            var errors = factory.getSchema(reference, ExtensionSchemas.VALIDATION).validate(value);
+             if (!errors.isEmpty()) throw new BadRequestException(errors.stream().map(Object::toString).sorted().limit(20)
+                     .collect(java.util.stream.Collectors.joining("; ")) + "; remaining: " + Math.max(0, errors.size() - 20));
+         } catch (BadRequestException e) { throw e; }
+diff --git a/calm-hub/src/main/java/org/finos/calm/store/mongo/MongoDecoratorStore.java b/calm-hub/src/main/java/org/finos/calm/store/mongo/MongoDecoratorStore.java
+index 162c428..4cc279a 100644
+--- a/calm-hub/src/main/java/org/finos/calm/store/mongo/MongoDecoratorStore.java
++++ b/calm-hub/src/main/java/org/finos/calm/store/mongo/MongoDecoratorStore.java
+@@ -41,10 +41,24 @@ public class MongoDecoratorStore implements DecoratorStore {
+         try {
+             var values = org.finos.calm.extensions.ExtensionSchemas.JSON.readValue(json,
+                     new com.fasterxml.jackson.core.type.TypeReference<java.util.Map<String, Object>>() { });
++            // JSON data is opaque: BSON cannot represent every JSON integer or literal extended-JSON object.
++            if (values.containsKey("data")) values.put("data", new org.bson.types.Binary((byte) 0x80,
++                    org.finos.calm.extensions.ExtensionSchemas.JSON.writeValueAsBytes(values.get("data"))));
+             return new Document(values);
+         } catch (java.io.IOException e) { throw new org.bson.json.JsonParseException("Invalid decorator JSON", e); }
+     }
+ 
++    private static Decorator documentToDecorator(Document stored) {
++        if (stored.get("data") instanceof org.bson.types.Binary data && data.getType() == (byte) 0x80) {
++            Document decoded = new Document(stored);
++            try {
++                decoded.put("data", org.finos.calm.extensions.ExtensionSchemas.JSON.readValue(data.getData(), Object.class));
++            } catch (java.io.IOException e) { throw new IllegalStateException("Invalid stored decorator data", e); }
++            return Decorator.fromDocument(decoded);
++        }
++        return Decorator.fromDocument(stored);
++    }
++
+     @Override
+     public int writeDecorator(String namespace, int id, String json, boolean replacement) throws NamespaceNotFoundException, DecoratorNotFoundException {
+         namespaceStore.requireNamespace(namespace);
+@@ -155,7 +169,7 @@ public class MongoDecoratorStore implements DecoratorStore {
+                 .filter(decoratorDoc -> Integer.valueOf(id).equals(decoratorDoc.getInteger("decoratorId")))
+                 .map(decoratorDoc -> decoratorDoc.get("decorator", Document.class))
+                 .filter(Objects::nonNull)
+-                .map(Decorator::fromDocument)
++                .map(MongoDecoratorStore::documentToDecorator)
+                 .findFirst();
+     }
+ 
+@@ -249,7 +263,7 @@ public class MongoDecoratorStore implements DecoratorStore {
+                 .map(doc -> doc.get("decorator", Document.class))
+                 .filter(Objects::nonNull)
+                 .filter(decorator -> matchesFilters(decorator, target, type))
+-                .map(Decorator::fromDocument)
++                .map(MongoDecoratorStore::documentToDecorator)
+                 .collect(Collectors.toList());
+     }
+ 
+diff --git a/calm-hub/src/main/java/org/finos/calm/store/nitrite/NitriteDecoratorStore.java b/calm-hub/src/main/java/org/finos/calm/store/nitrite/NitriteDecoratorStore.java
+index 3077098..bf848d8 100644
+--- a/calm-hub/src/main/java/org/finos/calm/store/nitrite/NitriteDecoratorStore.java
++++ b/calm-hub/src/main/java/org/finos/calm/store/nitrite/NitriteDecoratorStore.java
+@@ -51,7 +51,8 @@ public class NitriteDecoratorStore implements DecoratorStore {
+     private final NitriteNamespaceStore namespaceStore;
+     private final NitriteCounterStore counterStore;
+     private final Lock lock = new ReentrantLock();
+-    private final ObjectMapper objectMapper = new ObjectMapper();
++    private final ObjectMapper objectMapper = new ObjectMapper()
++            .enable(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+ 
+     @Override
+     public int writeDecorator(String namespace, int id, String json, boolean replacement) throws NamespaceNotFoundException, DecoratorNotFoundException {
+diff --git a/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionProxyShould.java b/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionProxyShould.java
+index f378bfa..382a3d0 100644
+--- a/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionProxyShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionProxyShould.java
+@@ -173,7 +173,7 @@ class TestExtensionProxyShould {
+         responseBody.set("[1,2]".getBytes(StandardCharsets.UTF_8));
+         var wrapped = tools.invoke("queue", "list-open", Map.of("namespace", "payments", "limit", 2));
+         assertFalse(wrapped.isError()); assertEquals(Map.of("result", List.of(1, 2)), wrapped.structuredContent());
+-        assertEquals("[1,2]", wrapped.firstContent().asText().text());
++        assertEquals(ExtensionSchemas.JSON.valueToTree(wrapped.structuredContent()), ExtensionSchemas.JSON.readTree(wrapped.firstContent().asText().text()));
+         responseBody.set("[\"bad\"]".getBytes(StandardCharsets.UTF_8));
+         assertTrue(tools.invoke("queue", "list-open", Map.of("namespace", "payments")).isError());
+         command.remove("output");
+diff --git a/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionRegistryShould.java b/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionRegistryShould.java
+index 64acf5c..fd985ab 100644
+--- a/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionRegistryShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionRegistryShould.java
+@@ -37,6 +37,19 @@ class TestExtensionRegistryShould {
+         registry.start(null);
+         assertEquals("built-in", registry.all().getFirst().id());
+     }
++    @Test void reject_invalid_identity_lifetimes_at_startup_and_accept_the_cap() {
++        for (int lifetime : List.of(0, -1, 301)) {
++            var registry = new ExtensionRegistry();
++            registry.config = configuration(Map.of("calm.extensions.identity-lifetime-seconds", lifetime));
++            var failure = assertThrows(IllegalArgumentException.class, () -> registry.start(null));
++            assertTrue(failure.getMessage().contains("calm.extensions.identity-lifetime-seconds"));
++        }
++        for (int lifetime : List.of(1, 60, 300)) {
++            var registry = new ExtensionRegistry();
++            registry.config = configuration(Map.of("calm.extensions.identity-lifetime-seconds", lifetime));
++            assertDoesNotThrow(() -> registry.start(null));
++        }
++    }
+     @Test void accept_the_independent_queue_contract_and_keep_backend_private() {
+         var entries = new ArrayList<ExtensionRegistry.Installed>();
+         registry(Map.of()).install(queue(), "queue", entries, new HashSet<>());
+diff --git a/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionSurfacesShould.java b/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionSurfacesShould.java
+index b8bb213..4e84d4a 100644
+--- a/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionSurfacesShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionSurfacesShould.java
+@@ -113,6 +113,36 @@ public class TestExtensionSurfacesShould {
+         given().delete(path + "/" + first).then().statusCode(204);
+         given().get(path + "/" + third).then().statusCode(404);
+     }
++    @Test void validate_bundled_schema_fragments_in_rest_and_mcp_without_seeding() throws Exception {
++        String namespace = "validation-" + java.util.UUID.randomUUID().toString().substring(0, 8);
++        given().contentType("application/json").body(Map.of("name", namespace, "description", "Disposable validation fixture"))
++                .post("/api/calm/namespaces").then().statusCode(201);
++        String path = "/api/calm/namespaces/" + namespace + "/decorators";
++        String valid = """
++            {"$schema":"https://calm.finos.org/release/1.3/meta/decorators.json#/defs/decorator",
++             "unique-id":"sample","type":"ordinary","target":["architecture.json"],"target-type":["architecture"],
++             "applies-to":["api"],"data":{"integer":1234567890123456789012345678901234,"nested":{"$numberInt":"003"}}}
++            """;
++        String invalid = valid.replace("[\"architecture\"]", "[\"invalid-target\"]");
++        given().contentType("application/json").body(invalid).post(path).then().statusCode(400);
++        var client = HttpClient.newHttpClient();
++        var initialized = rpc(client, null, """
++            {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"validation-fixture","version":"1"}}}
++            """);
++        String session = initialized.headers().firstValue("Mcp-Session-Id").orElse(null);
++        String arguments = ExtensionSchemas.JSON.writeValueAsString(Map.of("namespace", namespace, "decoratorJson", invalid));
++        var refused = rpc(client, session, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"createDecorator\",\"arguments\":" + arguments + "}}");
++        assertTrue(ExtensionSchemas.JSON.readTree(refused.body()).path("result").path("isError").asBoolean(), refused.body());
++        given().get(path).then().statusCode(200).body("values", empty());
++        int id = given().contentType("application/json").body(valid).post(path).then().statusCode(201).extract().path("id");
++        String stored = given().get(path + "/" + id).then().statusCode(200).extract().asString();
++        assertEquals(ExtensionSchemas.JSON.readTree(valid).path("data"), ExtensionSchemas.JSON.readTree(stored).path("data"));
++        given().contentType("application/json").body(invalid).put(path + "/" + id).then().statusCode(400);
++        arguments = ExtensionSchemas.JSON.writeValueAsString(Map.of("namespace", namespace, "decoratorId", id, "decoratorJson", invalid));
++        refused = rpc(client, session, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"updateDecorator\",\"arguments\":" + arguments + "}}");
++        assertTrue(ExtensionSchemas.JSON.readTree(refused.body()).path("result").path("isError").asBoolean(), refused.body());
++        assertEquals(stored, given().get(path + "/" + id).then().statusCode(200).extract().asString());
++    }
+     private java.util.List<String> observations() throws java.io.IOException {
+         return java.nio.file.Files.readAllLines(Path.of("target", "extension-it-requests.log"));
+     }
+diff --git a/calm-hub/src/test/java/org/finos/calm/services/TestDecoratorHistoryShould.java b/calm-hub/src/test/java/org/finos/calm/services/TestDecoratorHistoryShould.java
+index e594464..1b94e38 100644
+--- a/calm-hub/src/test/java/org/finos/calm/services/TestDecoratorHistoryShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/services/TestDecoratorHistoryShould.java
+@@ -17,6 +17,7 @@ import static org.mockito.Mockito.*;
+ 
+ class TestDecoratorHistoryShould {
+     Nitrite database;
++    @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory;
+     DecoratorWriteService writes;
+     Map<String, Object> settings;
+     static final String JSON = """
+@@ -24,8 +25,8 @@ class TestDecoratorHistoryShould {
+          "target":["/api/calm/namespaces/payments/architectures/1/versions/1-0-0"],
+          "target-type":["architecture"],"applies-to":["api","api-to-db"],"data":{"status":"completed","nested":[{"value":"é"}]}}
+         """;
+-    @BeforeEach void setup() {
+-        database = Nitrite.builder().openOrCreate();
++    @BeforeEach void setup() throws Exception {
++        database = openDatabase();
+         writes = new DecoratorWriteService();
+         writes.store = new NitriteDecoratorStore(database, mock(NitriteNamespaceStore.class), new NitriteCounterStore(database));
+         writes.identity = QuarkusSecurityIdentity.builder().setPrincipal(() -> "alice").build();
+@@ -38,6 +39,56 @@ class TestDecoratorHistoryShould {
+         writes.schemas.standards = mock(org.finos.calm.store.StandardStore.class);
+     }
+     @AfterEach void close() { database.close(); }
++    private Nitrite openDatabase() {
++        return Nitrite.builder().loadModule(org.dizitart.no2.mvstore.MVStoreModule.withConfig()
++                .filePath(directory.resolve("history.db").toString()).build()).openOrCreate();
++    }
++    void restartStore() throws Exception {
++        database.close();
++        database = openDatabase();
++        writes.store = new NitriteDecoratorStore(database, mock(NitriteNamespaceStore.class), new NitriteCounterStore(database));
++    }
++    @Test void preserve_ordinary_records_and_history_after_a_store_restart() throws Exception {
++        String value = JSON.replace("\"status\":\"completed\"", "\"status\":\"completed\",\"integer\":1234567890123456789012345678901234,\"fraction\":0.12345678901234567890123456789,\"literal\":{\"$numberInt\":\"003\"}");
++        int ordinary = writes.create("payments", value.replace("deployment", "ordinary"));
++        writes.update("payments", ordinary, value.replace("deployment", "ordinary"));
++        int legacy = writes.store.createDecorator("payments", JSON.replace("deployment", "legacy"));
++        settings.put("calm.decorators.reserved.\"deployment\".writers", "alice");
++        int first = writes.create("payments", value);
++        int second = writes.update("payments", first, value);
++        String before = ExtensionSchemas.JSON.writeValueAsString(writes.history("payments", first));
++        String ordinaryBefore = ExtensionSchemas.JSON.writeValueAsString(writes.store.getDecoratorById("payments", ordinary).orElseThrow());
++        restartStore();
++        assertEquals(before, ExtensionSchemas.JSON.writeValueAsString(writes.history("payments", second)));
++        assertEquals(ordinaryBefore, ExtensionSchemas.JSON.writeValueAsString(writes.store.getDecoratorById("payments", ordinary).orElseThrow()));
++        assertEquals(ExtensionSchemas.JSON.readTree(value).path("data"), ExtensionSchemas.JSON.valueToTree(writes.store.getDecoratorById("payments", first).orElseThrow().getData()));
++        assertNull(writes.store.getDecoratorById("payments", legacy).orElseThrow().getCreationDateTime());
++        assertEquals(ordinary, writes.update("payments", ordinary, JSON.replace("deployment", "ordinary")));
++        assertNotEquals(second, writes.update("payments", second, JSON));
++    }
++    @Test void refuse_a_delete_racing_a_replacement_without_partial_removal() throws Exception {
++        settings.put("calm.decorators.reserved.\"deployment\".writers", "alice");
++        int first = writes.create("payments", JSON);
++        int second = writes.update("payments", first, JSON);
++        var snapshotReady = new java.util.concurrent.CountDownLatch(1);
++        var replacementDone = new java.util.concurrent.CountDownLatch(1);
++        writes.store = spy(writes.store);
++        doAnswer(call -> {
++            snapshotReady.countDown();
++            assertTrue(replacementDone.await(10, java.util.concurrent.TimeUnit.SECONDS));
++            return call.callRealMethod();
++        }).when(writes.store).deleteHistory(eq("payments"), anyList());
++        try (var tasks = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
++            var deletion = tasks.submit(() -> assertThrows(WebApplicationException.class, () -> writes.delete("payments", first)));
++            try {
++                assertTrue(snapshotReady.await(10, java.util.concurrent.TimeUnit.SECONDS));
++                int third = writes.update("payments", second, JSON);
++                replacementDone.countDown();
++                assertEquals(409, deletion.get(10, java.util.concurrent.TimeUnit.SECONDS).getResponse().getStatus());
++                assertEquals(List.of(third, second, first), writes.history("payments", first).stream().map(DecoratorWriteService.Revision::id).toList());
++            } finally { replacementDone.countDown(); }
++        }
++    }
+     @Test void preserve_data_times_and_ordinary_identity() throws Exception {
+         int id = writes.create("payments", JSON);
+         var before = writes.store.getDecoratorById("payments", id).orElseThrow();
+@@ -116,12 +167,46 @@ class TestDecoratorHistoryShould {
+     }
+     @Test void preserve_literal_extended_json_keys_in_user_data() throws Exception {
+         var value = (com.fasterxml.jackson.databind.node.ObjectNode) ExtensionSchemas.JSON.readTree(JSON);
+-        value.set("data", ExtensionSchemas.JSON.readTree("{\"literal\":{\"$numberDecimal\":\"1.20\"},\"$date\":\"not a timestamp\",\"nested\":[true,null,1,1.25]}"));
++        value.set("data", ExtensionSchemas.JSON.readTree("{\"integer\":1234567890123456789012345678901234,\"literal\":{\"$numberInt\":\"003\"},\"decimal\":{\"$numberDecimal\":\"1.20\"},\"$date\":\"not a timestamp\",\"nested\":[true,null,1,1.25]}"));
+         int id = writes.create("payments", value.toString());
+         settings.put("calm.decorators.reserved.\"deployment\".writers", "alice");
+         int replacement = writes.update("payments", id, value.toString());
+         for (int current : List.of(id, replacement)) assertEquals(value.path("data"), ExtensionSchemas.JSON.valueToTree(writes.store.getDecoratorById("payments", current).orElseThrow().getData()));
+     }
++    @Test void preserve_all_json_data_shapes_for_unknown_schemas() throws Exception {
++        settings.put("calm.decorators.reserved.\"deployment\".writers", "alice");
++        for (String data : List.of("null", "true", "\"text\"", "1234567890123456789012345678901234",
++                "0.12345678901234567890123456789", "[null,{\"$numberInt\":\"003\"}]")) {
++            var value = (com.fasterxml.jackson.databind.node.ObjectNode) ExtensionSchemas.JSON.readTree(JSON);
++            value.set("data", ExtensionSchemas.JSON.readTree(data));
++            int first = writes.create("payments", value.toString());
++            int second = writes.update("payments", first, value.toString());
++            for (int id : List.of(first, second)) assertEquals(value.path("data"),
++                    ExtensionSchemas.JSON.valueToTree(writes.store.getDecoratorById("payments", id).orElseThrow().getData()));
++        }
++    }
++    @Test void validate_the_known_decorator_schema_fragment() throws Exception {
++        var bundled = new org.finos.calm.store.classpath.ClasspathCoreSchemaStore();
++        assertTrue(bundled.getVersions().contains("1.3"), bundled.getVersions().toString());
++        var schema = ExtensionSchemas.JSON.readTree(bundled.getSchemasForVersion("1.3").get("decorators").toString());
++        assertEquals("https://calm.finos.org/release/1.3/meta/decorators.json", schema.path("$id").asText());
++        String valid = JSON.replace("https://example.test/unknown", "https://calm.finos.org/release/1.3/meta/decorators.json#/defs/decorator");
++        writes.create("payments", valid);
++        assertEquals(400, assertThrows(WebApplicationException.class,
++                () -> writes.create("payments", valid.replace("[\"architecture\"]", "[\"invalid-target\"]"))).getResponse().getStatus());
++    }
++    @Test void never_invent_legacy_creation_times() throws Exception {
++        int id = writes.store.createDecorator("payments", JSON);
++        assertNull(writes.store.getDecoratorById("payments", id).orElseThrow().getCreationDateTime());
++        writes.update("payments", id, JSON);
++        var updated = writes.store.getDecoratorById("payments", id).orElseThrow();
++        assertNull(updated.getCreationDateTime());
++        assertNotNull(updated.getUpdateDateTime());
++        settings.put("calm.decorators.reserved.\"deployment\".writers", "alice");
++        int replacement = writes.update("payments", id, JSON);
++        assertNull(writes.store.getDecoratorById("payments", id).orElseThrow().getCreationDateTime());
++        assertNotNull(writes.store.getDecoratorById("payments", replacement).orElseThrow().getCreationDateTime());
++    }
+     @Test void validate_registered_standards_without_network_access() throws Exception {
+         when(writes.schemas.namespaces.getNamespaces()).thenReturn(List.of(new org.finos.calm.domain.namespaces.NamespaceInfo("payments", "")));
+         when(writes.schemas.standards.getStandardsForNamespace("payments")).thenReturn(List.of(new org.finos.calm.domain.namespaces.NamespaceResourceSummary("Schema", "", 1, 1)));
+diff --git a/calm-hub/src/test/java/org/finos/calm/services/TestMongoDecoratorHistoryShould.java b/calm-hub/src/test/java/org/finos/calm/services/TestMongoDecoratorHistoryShould.java
+index f2de2cd..ede433a 100644
+--- a/calm-hub/src/test/java/org/finos/calm/services/TestMongoDecoratorHistoryShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/services/TestMongoDecoratorHistoryShould.java
+@@ -18,24 +18,48 @@ import static org.mockito.Mockito.mock;
+ class TestMongoDecoratorHistoryShould extends TestDecoratorHistoryShould {
+     static Process mongo;
+     static MongoClient client;
++    static int port;
++    static Path directory;
+     MongoDatabase mongoDatabase;
+ 
+     @BeforeAll static void startMongo() throws Exception {
+         String binary = System.getenv("CALM_TEST_MONGOD");
+         Assumptions.assumeTrue(binary != null, "Set CALM_TEST_MONGOD to run private MongoDB parity tests");
+-        int port;
+         try (var socket = new ServerSocket(0)) { port = socket.getLocalPort(); }
+-        Path directory = Files.createTempDirectory(Path.of("target"), "extension-history-mongo-").toAbsolutePath();
+-        mongo = new ProcessBuilder(binary, "--bind_ip", "127.0.0.1", "--port", Integer.toString(port), "--dbpath", directory.toString(), "--quiet")
++        directory = Files.createTempDirectory("extension-history-mongo-").toAbsolutePath();
++        launchMongo();
++    }
++    static void launchMongo() throws Exception {
++        mongo = new ProcessBuilder(System.getenv("CALM_TEST_MONGOD"), "--bind_ip", "127.0.0.1", "--port", Integer.toString(port), "--dbpath", directory.toString(), "--quiet")
+                 .redirectErrorStream(true).redirectOutput(directory.resolve("mongo.log").toFile()).start();
+         client = MongoClients.create("mongodb://127.0.0.1:" + port + "/?serverSelectionTimeoutMS=10000&connectTimeoutMS=1000");
+         client.getDatabase("admin").runCommand(new Document("ping", 1));
+     }
+-    @BeforeEach @Override void setup() {
++    @BeforeEach @Override void setup() throws Exception {
+         super.setup();
+         mongoDatabase = client.getDatabase("calm_extension_history_" + UUID.randomUUID().toString().replace("-", ""));
+         writes.store = new MongoDecoratorStore(mongoDatabase, mock(MongoNamespaceStore.class), new MongoCounterStore(mongoDatabase));
+     }
++    @Override void restartStore() throws Exception {
++        String name = mongoDatabase.getName();
++        stopMongo();
++        launchMongo();
++        mongoDatabase = client.getDatabase(name);
++        writes.store = new MongoDecoratorStore(mongoDatabase, mock(MongoNamespaceStore.class), new MongoCounterStore(mongoDatabase));
++    }
++    @Test void read_and_update_existing_bson_decorators_without_migration() throws Exception {
++        Document legacy = Document.parse(JSON.replace("deployment", "ordinary"));
++        mongoDatabase.getCollection("decorators").insertOne(new Document("namespace", "payments")
++                .append("decorators", java.util.List.of(new Document("decoratorId", 41).append("decorator", legacy))));
++        var value = writes.store.getDecoratorById("payments", 41).orElseThrow();
++        org.junit.jupiter.api.Assertions.assertNull(value.getCreationDateTime());
++        org.junit.jupiter.api.Assertions.assertEquals(org.finos.calm.extensions.ExtensionSchemas.JSON.readTree(JSON).path("data"),
++                org.finos.calm.extensions.ExtensionSchemas.JSON.valueToTree(value.getData()));
++        org.junit.jupiter.api.Assertions.assertEquals(41, writes.update("payments", 41, JSON.replace("deployment", "ordinary")));
++        restartStore();
++        org.junit.jupiter.api.Assertions.assertNull(writes.store.getDecoratorById("payments", 41).orElseThrow().getCreationDateTime());
++        org.junit.jupiter.api.Assertions.assertEquals(1, writes.store.getDecoratorValuesForNamespace("payments", null, null).size());
++    }
+     @AfterEach @Override void close() {
+         if (mongoDatabase != null) mongoDatabase.drop();
+         super.close();
+diff --git a/calm-hub/src/test/resources/META-INF/calm-schemas/versions.txt b/calm-hub/src/test/resources/META-INF/calm-schemas/versions.txt
+index d3827e7..b987956 100644
+--- a/calm-hub/src/test/resources/META-INF/calm-schemas/versions.txt
++++ b/calm-hub/src/test/resources/META-INF/calm-schemas/versions.txt
+@@ -1 +1,4 @@
+ 1.0
++1.1
++1.2
++1.3

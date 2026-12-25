@@ -1,0 +1,745 @@
+diff --git a/calm-hub-ui/src/extensions/DecoratorRecords.test.tsx b/calm-hub-ui/src/extensions/DecoratorRecords.test.tsx
+new file mode 100644
+index 0000000..92f68ed
+--- /dev/null
++++ b/calm-hub-ui/src/extensions/DecoratorRecords.test.tsx
+@@ -0,0 +1,58 @@
++import { fireEvent, render, screen } from '@testing-library/react';
++import { MemoryRouter } from 'react-router-dom';
++import { afterEach, describe, expect, it, vi } from 'vitest';
++import { DecoratorRecords } from './DecoratorRecords.js';
++import { ExtensionProvider } from './ExtensionContext.js';
++import { ExtensionService } from './extension-service.js';
++import { ExtensionCards, ResourceExtensions } from './ExtensionSurfaces.js';
++import { DecoratorsPanel } from './DecoratorsPanel.js';
++import { CalmService } from '../service/calm-service.js';
++import type { Decorator } from '../visualizer/contracts/contracts.js';
++
++vi.mock('../authService.js', () => ({ getAuthHeaders: async () => ({}) }));
++afterEach(() => vi.restoreAllMocks());
++const records: Decorator[] = [
++    { schema: 'unknown', type: 'deployment', uniqueId: 'old', appliesTo: ['node'], data: { status: 'failed', 'start-time': '2026-01-01T00:00:00Z', logs: ['rollback complete'] } },
++    { schema: 'unknown', type: 'deployment', uniqueId: 'new', appliesTo: ['node'], data: { status: 'completed', 'start-time': '2026-01-02T00:00:00Z', environment: 'prod' } },
++    { schema: 'unknown', type: 'custom', uniqueId: 'null-data', data: null },
++] as Decorator[];
++
++describe('generic stored decorator inspection', () => {
++    it.each([390, 1280])('inspects deployment status, time and arbitrary details at width %i without a dedicated panel', width => {
++        vi.stubGlobal('innerWidth', width);
++        const { container } = render(<DecoratorRecords records={records} />);
++        const summaries = [...container.querySelectorAll(':scope > div > details > summary')].map(item => item.textContent);
++        expect(summaries.slice(0, 2)).toEqual(['deployment: new', 'deployment: old']);
++        fireEvent.click(screen.getByText('deployment: new'));
++        expect(screen.getByText('prod')).toBeInTheDocument();
++        expect(screen.getByText('logs')).toBeInTheDocument();
++        expect(screen.getByText('custom: null-data')).toBeInTheDocument();
++        expect(screen.queryByText('Extension content unavailable')).not.toBeInTheDocument();
++    });
++    it.each(['disabled', 'failed'])('keeps old deployment links and stored data when extension discovery is %s', async mode => {
++        const list = vi.spyOn(ExtensionService.prototype, 'list');
++        if (mode === 'failed') list.mockRejectedValue(new Error('discovery unavailable'));
++        else list.mockResolvedValue([]);
++        const invoke = vi.spyOn(ExtensionService.prototype, 'invoke');
++        vi.spyOn(CalmService.prototype, 'resolveArchitectureVersionTarget').mockResolvedValue('/target');
++        vi.spyOn(CalmService.prototype, 'requestDecoratorValues').mockResolvedValue(records);
++        render(<MemoryRouter initialEntries={['/?tab=deployments']}><ExtensionProvider><ExtensionCards /><ResourceExtensions context={{ namespace: 'payments' }} /><DecoratorsPanel namespace="payments" resourceType="architectures" resourceId="42" version="1.0.0" /></ExtensionProvider></MemoryRouter>);
++        expect(await screen.findByText('deployment: new')).toBeInTheDocument();
++        expect(screen.queryByText('custom: null-data')).not.toBeInTheDocument();
++        expect(screen.getByLabelText('Type')).toHaveValue('deployment');
++        expect(invoke).not.toHaveBeenCalled();
++    });
++    it('isolates a failed provider card from a valid card and stored inspection', async () => {
++        const extension = (id: string) => ({ id, name: id, hubApi: 0, routes: [{ id: 'summary', method: 'GET', path: '/summary', readOnly: true }], contributes: { screen: [{ id: 'screen', title: id, route: 'summary' }], 'landing-card': [{ id: 'card', title: `${id} headline`, route: 'summary' }] } });
++        vi.spyOn(ExtensionService.prototype, 'list').mockResolvedValue([extension('bad'), extension('good')]);
++        vi.spyOn(ExtensionService.prototype, 'invoke').mockImplementation(async extension => {
++            if (extension.id === 'bad') throw new Error('provider failed');
++            return { hubApi: 0, blocks: [{ type: 'stats', items: [{ label: 'Ready', value: 2 }] }] };
++        });
++        render(<MemoryRouter><ExtensionProvider><ExtensionCards /><DecoratorRecords records={records} /></ExtensionProvider></MemoryRouter>);
++        expect(await screen.findByRole('link', { name: 'good headline' })).toBeInTheDocument();
++        expect(await screen.findByRole('alert')).toHaveTextContent('Extension unavailable');
++        expect(screen.queryByText('bad headline')).not.toBeInTheDocument();
++        expect(screen.getByText('deployment: new')).toBeInTheDocument();
++    });
++});
+diff --git a/calm-hub-ui/src/extensions/DecoratorRecords.tsx b/calm-hub-ui/src/extensions/DecoratorRecords.tsx
+new file mode 100644
+index 0000000..3f42d9a
+--- /dev/null
++++ b/calm-hub-ui/src/extensions/DecoratorRecords.tsx
+@@ -0,0 +1,28 @@
++import type { Decorator } from '../visualizer/contracts/contracts.js';
++import { useExtensions } from './ExtensionContext.js';
++import { builtinViews, pointer } from './decorator-overlays.js';
++
++export function DecoratorRecords({ records }: { records: Decorator[] }) {
++    const extensions = useExtensions();
++    const views = [...builtinViews, ...extensions.flatMap(extension => extension.contributes?.['decorator-views'] ?? [])];
++    const entries = records.map(record => {
++        const view = views.find(view => view.match.type === record.type || view.match.schema === record.schema);
++        const time = view?.overlay?.time ? pointer(record.data, view.overlay.time) : undefined;
++        const status = view?.overlay ? pointer(record.data, view.overlay.status) : undefined;
++        return { record, view, time, status };
++    }).sort((a, b) => (typeof b.time === 'string' ? Date.parse(b.time) || 0 : 0) - (typeof a.time === 'string' ? Date.parse(a.time) || 0 : 0));
++    return <div className="space-y-3 overflow-auto h-full">
++        {entries.map(({ record, view, time, status }, i) => <details className="border rounded p-3" key={`${record.uniqueId}/${i}`}>
++            <summary className="break-words cursor-pointer">{record.type}: {record.uniqueId}</summary>
++            <dl className="grid gap-2 my-3 text-sm break-words">
++                <div><dt>View</dt><dd>{view?.label ?? record.type}</dd></div>
++                {typeof status === 'string' && <div><dt>Status</dt><dd>{status}</dd></div>}
++                {typeof time === 'string' && <div><dt>Time</dt><dd>{time}</dd></div>}
++                <div><dt>Schema</dt><dd>{record.schema}</dd></div>
++                <div><dt>Applies to</dt><dd>{record.appliesTo?.join(', ')}</dd></div>
++                {Object.entries(record.data && typeof record.data === 'object' ? record.data : { data: record.data }).map(([key, value]) => <div key={key}><dt>{key}</dt><dd className="whitespace-pre-wrap break-words">{typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</dd></div>)}
++            </dl>
++            <details><summary>Stored JSON</summary><pre className="overflow-auto whitespace-pre-wrap break-words text-xs">{JSON.stringify(record, null, 2)}</pre></details>
++        </details>)}
++    </div>;
++}
+diff --git a/calm-hub-ui/src/extensions/DecoratorsPanel.tsx b/calm-hub-ui/src/extensions/DecoratorsPanel.tsx
+index 6af908d..e17317c 100644
+--- a/calm-hub-ui/src/extensions/DecoratorsPanel.tsx
++++ b/calm-hub-ui/src/extensions/DecoratorsPanel.tsx
+@@ -3,9 +3,7 @@ import { useParams, useSearchParams } from 'react-router-dom';
+ import { CalmService } from '../service/calm-service.js';
+ import type { Decorator } from '../visualizer/contracts/contracts.js';
+ import { ResourceExtensions } from './ExtensionSurfaces.js';
+-import { ContributionBoundary } from './Blocks.js';
+-import { DeploymentPanel } from '../visualizer/components/reactflow/DeploymentPanel.js';
+-import type { DeploymentDecorator } from '../visualizer/contracts/contracts.js';
++import { DecoratorRecords } from './DecoratorRecords.js';
+ 
+ export function DecoratorsPanel({ namespace, resourceType, resourceId, version, selectedElement }: { namespace: string; resourceType: string; resourceId: string; version: string; selectedElement?: string }) {
+     const service = useMemo(() => new CalmService(), []);
+@@ -39,8 +37,7 @@ export function DecoratorsPanel({ namespace, resourceType, resourceId, version,
+     const visible = (loaded?.source === source ? loaded.records : []).filter(record => (!type || record.type === type) && (!schema || record.schema === schema) && (!selectedElement || record.appliesTo?.includes(selectedElement)));
+     return <section className="space-y-3"><h2>Decorators</h2><div className="flex flex-wrap gap-2"><label>Type <input className="input input-bordered input-sm" value={type} onChange={event => filter('type', event.target.value)} /></label><label>Schema <input className="input input-bordered input-sm" value={schema} onChange={event => filter('$schema', event.target.value)} /></label></div>
+         {!visible.length && <p>No decorators found for this version.</p>}
+-        {visible.some(record => record.type === 'deployment') && <ContributionBoundary key={JSON.stringify(visible)}><DeploymentPanel decorators={visible.filter(record => record.type === 'deployment') as DeploymentDecorator[]} /></ContributionBoundary>}
+-        {visible.map((record, i) => <details className="border rounded p-3" key={`${record.uniqueId}/${i}`}><summary>{record.type}: {record.uniqueId}</summary><pre className="overflow-auto whitespace-pre-wrap break-words text-xs">{JSON.stringify(record, null, 2)}</pre></details>)}
++        <DecoratorRecords records={visible} />
+     </section>;
+ }
+ 
+diff --git a/calm-hub-ui/src/extensions/ExtensionContext.tsx b/calm-hub-ui/src/extensions/ExtensionContext.tsx
+index 8b518df..e3929af 100644
+--- a/calm-hub-ui/src/extensions/ExtensionContext.tsx
++++ b/calm-hub-ui/src/extensions/ExtensionContext.tsx
+@@ -7,6 +7,6 @@ export const useExtensions = () => useContext(ExtensionContext);
+ export function ExtensionProvider({ children }: { children: ReactNode }) {
+     const service = useMemo(() => new ExtensionService(), []);
+     const [extensions, setExtensions] = useState<Extension[]>([]);
+-    useEffect(() => { let active = true; service.list().then(values => { if (active) setExtensions(values); }); return () => { active = false; }; }, [service]);
++    useEffect(() => { let active = true; service.list().then(values => { if (active) setExtensions(values); }).catch(() => { if (active) setExtensions([]); }); return () => { active = false; }; }, [service]);
+     return <ExtensionContext.Provider value={extensions}>{children}</ExtensionContext.Provider>;
+ }
+diff --git a/calm-hub-ui/src/extensions/extensions.test.tsx b/calm-hub-ui/src/extensions/extensions.test.tsx
+index cd8671d..5bb9785 100644
+--- a/calm-hub-ui/src/extensions/extensions.test.tsx
++++ b/calm-hub-ui/src/extensions/extensions.test.tsx
+@@ -119,7 +119,7 @@ describe('extension presentation', () => {
+         ] as Decorator[]);
+         render(<MemoryRouter initialEntries={['/payments/architectures/42/1.0.0?tab=deployments']}><DecoratorsPanel namespace="payments" resourceType="architectures" resourceId="42" version="1.0.0" /></MemoryRouter>);
+         expect(await screen.findByText('deployment: deployment-record')).toBeInTheDocument();
+-        expect(screen.getByRole('alert')).toHaveTextContent('content unavailable');
++        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+         expect(screen.queryByText('custom: custom-record')).not.toBeInTheDocument();
+         expect(screen.getByLabelText('Type')).toHaveValue('deployment');
+         fireEvent.change(screen.getByLabelText('Type'), { target: { value: 'custom' } });
+diff --git a/calm-hub-ui/src/visualizer/components/reactflow/MetadataPanel.test.tsx b/calm-hub-ui/src/visualizer/components/reactflow/MetadataPanel.test.tsx
+index 62ab725..1802f59 100644
+--- a/calm-hub-ui/src/visualizer/components/reactflow/MetadataPanel.test.tsx
++++ b/calm-hub-ui/src/visualizer/components/reactflow/MetadataPanel.test.tsx
+@@ -11,12 +11,6 @@ vi.mock('./ControlsPanel', () => ({
+     ),
+ }));
+ 
+-vi.mock('./DeploymentPanel', () => ({
+-    DeploymentPanel: ({ decorators }: { decorators: unknown[] }) => (
+-        <div data-testid="deployment-panel">Deployments: {decorators.length}</div>
+-    ),
+-}));
+-
+ vi.mock('./AdrsPanel', () => ({
+     AdrsPanel: ({ adrs }: { adrs: string[] }) => (
+         <div data-testid="adrs-panel">ADRs: {adrs.length}</div>
+@@ -74,7 +68,7 @@ describe('MetadataPanel', () => {
+     it('renders deployment count in collapsed view when decorators exist', () => {
+         render(<MetadataPanel {...defaultProps} decorators={mockDecorators} isCollapsed={true} />);
+ 
+-        expect(screen.getByText('Deployment (1)')).toBeInTheDocument();
++        expect(screen.getByText('Decorators (1)')).toBeInTheDocument();
+     });
+ 
+     it('renders expanded view with Metadata header when not collapsed', () => {
+@@ -133,7 +127,7 @@ describe('MetadataPanel', () => {
+         render(<MetadataPanel {...defaultProps} decorators={mockDecorators} controls={{}} />);
+ 
+         expect(screen.queryByRole('button', { name: /Controls/ })).not.toBeInTheDocument();
+-        expect(screen.getByRole('button', { name: 'Deployment' })).toBeInTheDocument();
++        expect(screen.getByRole('button', { name: 'Decorators' })).toBeInTheDocument();
+     });
+ 
+     it('defaults to the controls tab when controls exist', () => {
+@@ -148,30 +142,32 @@ describe('MetadataPanel', () => {
+         expect(screen.getByTitle('Drag to resize')).toBeInTheDocument();
+     });
+ 
+-    it('shows Deployment tab button when decorators exist', () => {
++    it('shows Decorators tab button when decorators exist', () => {
+         render(<MetadataPanel {...defaultProps} decorators={mockDecorators} />);
+ 
+-        expect(screen.getByRole('button', { name: 'Deployment' })).toBeInTheDocument();
++        expect(screen.getByRole('button', { name: 'Decorators' })).toBeInTheDocument();
+     });
+ 
+     it('does not show Deployment tab when decorators is empty', () => {
+         render(<MetadataPanel {...defaultProps} decorators={[]} />);
+ 
+-        expect(screen.queryByRole('button', { name: /Deployment/ })).not.toBeInTheDocument();
++        expect(screen.queryByRole('button', { name: /Decorators/ })).not.toBeInTheDocument();
+     });
+ 
+-    it('switches to DeploymentPanel when clicking Deployment tab', () => {
++    it('inspects deployment data through the generic Decorators tab', () => {
+         render(<MetadataPanel {...defaultProps} decorators={mockDecorators} />);
+ 
+-        fireEvent.click(screen.getByRole('button', { name: 'Deployment' }));
++        fireEvent.click(screen.getByRole('button', { name: 'Decorators' }));
+ 
+-        expect(screen.getByTestId('deployment-panel')).toBeInTheDocument();
++        expect(screen.getByText('deployment: dec-1')).toBeInTheDocument();
++        expect(screen.getByText('Status')).toBeInTheDocument();
++        expect(screen.queryByTestId('deployment-panel')).not.toBeInTheDocument();
+     });
+ 
+     it('defaults to deployment tab when only decorators exist', () => {
+         render(<MetadataPanel {...defaultProps} flows={[]} controls={{}} decorators={mockDecorators} />);
+ 
+-        expect(screen.getByTestId('deployment-panel')).toBeInTheDocument();
++        expect(screen.getByText('deployment: dec-1')).toBeInTheDocument();
+     });
+ 
+     it('shows ADRs tab button when adrs exist', () => {
+diff --git a/calm-hub-ui/src/visualizer/components/reactflow/MetadataPanel.tsx b/calm-hub-ui/src/visualizer/components/reactflow/MetadataPanel.tsx
+index b0df8be..f581120 100644
+--- a/calm-hub-ui/src/visualizer/components/reactflow/MetadataPanel.tsx
++++ b/calm-hub-ui/src/visualizer/components/reactflow/MetadataPanel.tsx
+@@ -1,12 +1,12 @@
+ import { useState, useRef, useCallback } from 'react';
+ import { THEME } from './theme.js';
+ import { ControlsPanel } from './ControlsPanel.js';
+-import { DeploymentPanel } from './DeploymentPanel.js';
++import { DecoratorRecords } from '../../../extensions/DecoratorRecords.js';
+ import { AdrsPanel } from './AdrsPanel.js';
+ import { ControlEvaluationsPanel } from './ControlEvaluationsPanel.js';
+ import { TabButton } from './TabButton.js';
+ import { FiChevronDown, FiChevronUp } from 'react-icons/fi';
+-import type { DeploymentDecorator, MetadataPanelProps, MetadataPanelTabType } from '../../contracts/contracts.js';
++import type { MetadataPanelProps, MetadataPanelTabType } from '../../contracts/contracts.js';
+ 
+ export function MetadataPanel({
+     controls,
+@@ -94,7 +94,7 @@ export function MetadataPanel({
+                     {hasEvaluations && (hasControls || hasDeployment || hasAdrs) && <span style={{ color: THEME.colors.muted }}>•</span>}
+                     {hasControls && <span>Controls ({Object.keys(controls).length})</span>}
+                     {hasControls && hasDeployment && <span style={{ color: THEME.colors.muted }}>•</span>}
+-                    {hasDeployment && <span>Deployment ({decorators.length})</span>}
++                    {hasDeployment && <span>Decorators ({decorators.length})</span>}
+                     {(hasControls || hasDeployment) && hasAdrs && <span style={{ color: THEME.colors.muted }}>•</span>}
+                     {hasAdrs && <span>ADRs ({adrs.length})</span>}
+                 </div>
+@@ -232,7 +232,7 @@ export function MetadataPanel({
+                 )}
+                 {hasDeployment && (
+                     <TabButton isActive={activeTab === 'deployment'} onClick={() => setUserTab('deployment')}>
+-                        Deployment
++                        Decorators
+                     </TabButton>
+                 )}
+                 {hasAdrs && (
+@@ -249,7 +249,7 @@ export function MetadataPanel({
+                     <ControlsPanel controls={controls} onNodeClick={onNodeClick} onControlClick={onControlClick} />
+                 )}
+                 {activeTab === 'deployment' && (
+-                    <DeploymentPanel decorators={decorators as DeploymentDecorator[]} />
++                    <DecoratorRecords records={decorators} />
+                 )}
+                 {activeTab === 'adrs' && hasAdrs && <AdrsPanel adrs={adrs} />}
+             </div>
+diff --git a/calm-hub/EXTENSIONS.md b/calm-hub/EXTENSIONS.md
+index 4a01793..a8b2bd8 100644
+--- a/calm-hub/EXTENSIONS.md
++++ b/calm-hub/EXTENSIONS.md
+@@ -43,10 +43,12 @@ Hub forwards only the selected content/conditional headers and its fresh signed
+ 
+ Screens appear in the menu at `/extensions/<id>/<screen>`. A home card opens the first screen. Saved architectures and patterns show collapsed Extensions sections; closed sections do not fetch provider data. Detail panels refresh on selection. Actions confirm a captured target before a non-readOnly call. Providers return Blocks (`markdown`, `keyValue`, `stats`, `table`, `cards`, `alert`, `links`); raw HTML, images and unsafe links do not execute. A failed contribution does not remove other contributions. Chat and search-provider declarations are catalogued only.
+ 
+-The Decorators tab replaces the dedicated Deployments tab. Existing `?tab=deployments` links still open it with the deployment filter. Use `type` and `$schema` query filters. Visible decorator and diagram views refresh every five seconds. Built-in deployment and control-evaluation overlays remain available if extension discovery fails, with independent toggles. Custom views read JSON pointers relative to decorator `data`; newest valid values win per view, element and key, then the worst visible status wins.
++The Decorators tab replaces the dedicated Deployments tab. The diagram metadata panel uses the same generic record inspector. Open a record to inspect its status, time, targets, arbitrary data and stored JSON. Existing `?tab=deployments` links still open it with the deployment filter. Use `type` and `$schema` query filters. Visible decorator and diagram views refresh every five seconds. Built-in deployment and control-evaluation overlays remain available if extension discovery fails, with independent toggles. Custom views read JSON pointers relative to decorator `data`; newest valid values win per view, element and key, then the worst visible status wins.
+ 
+ REST decorator writes and MCP use the same UTF-8 size, field, bundled-schema and reserved-writer checks. Unknown schemas do not trigger network retrieval. Arbitrary `data` remains unchanged. UTC server times and history links are outside `data`; callers must not supply them. Legacy records retain missing creation times.
+ 
++Known schema fragments, including `decorators.json#/defs/decorator`, are validated locally. MongoDB keeps new payloads as opaque JSON beside the filter fields, so large integers and literal extended-JSON objects remain data. Existing BSON records remain readable. Both stores preserve decimal precision.
++
+ ```properties
+ calm.decorators.reserved."deployment".writers=release-service
+ ```
+@@ -55,6 +57,6 @@ No types are reserved by default. A reserved old or new type requires a listed p
+ 
+ ## Release and rollback
+ 
+-Ship the extension schemas, built-in manifest and decorator schemas in the Hub jar. Build the UI and copy its production output into Hub before packaging with `-Pserver-only`; that profile alone deliberately skips the frontend and CALM schema copy. A normal release uses the full frontend build. CLI extension commands are bundled in the normal CLI package; no client-specific extension package is installed.
++Ship the extension schemas, built-in manifest and decorator schemas in the Hub jar. Build the UI and copy its production output into Hub before packaging with `-Pserver-only`; that profile alone deliberately skips the frontend and CALM schema copy. If you run Maven `clean`, run it before `npm run calm-hub:copy-schemas`, then package without another `clean`. A normal release uses the full frontend build. CLI extension commands are bundled in the normal CLI package; no client-specific extension package is installed.
+ 
+ To roll back a provider, set `calm.extensions."<id>".enabled=false` and restart Hub. Verify its catalogue entry, routes and tools disappear. Keep the database and signing keys. Reopen JSON and an old deployment link, and read a superseded decorator by ID. Disabling a provider does not erase decorator data, history or built-in views.
+diff --git a/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionTools.java b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionTools.java
+index 9a72e44..b096672 100644
+--- a/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionTools.java
++++ b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionTools.java
+@@ -82,7 +82,7 @@ public class ExtensionTools {
+                 JsonNode value = mapper.readTree(text);
+                 if (!ExtensionSchema.errors(command.get("output"), value).isEmpty()) return ToolResponse.error("Extension output schema mismatch");
+                 Object structured = mapper.convertValue(value.isObject() ? value : mapper.createObjectNode().set("result", value), Object.class);
+-                return new ToolResponse(false, List.of(new TextContent(text)), structured, Map.of());
++                return new ToolResponse(false, List.of(new TextContent(mapper.writeValueAsString(structured))), structured, Map.of());
+             }
+         } catch (WebApplicationException e) { return ToolResponse.error(e.getResponse().getStatus() + ": Extension request rejected: " + e.getResponse().getEntity()); }
+         catch (Exception e) { return ToolResponse.error("Extension invocation failed"); }
+diff --git a/calm-hub/src/main/java/org/finos/calm/services/DecoratorSchemas.java b/calm-hub/src/main/java/org/finos/calm/services/DecoratorSchemas.java
+index c0ce9be..72130f9 100644
+--- a/calm-hub/src/main/java/org/finos/calm/services/DecoratorSchemas.java
++++ b/calm-hub/src/main/java/org/finos/calm/services/DecoratorSchemas.java
+@@ -24,24 +24,28 @@ public class DecoratorSchemas {
+     }
+     public void validate(JsonNode value) {
+         String id = value.path("$schema").asText();
+-        if (!schemas.containsKey(id)) return;
+-        List<String> errors = ExtensionSchema.errors(expand(schemas.get(id), 0), value);
++        String[] parts = id.split("#", 2);
++        JsonNode root = schemas.get(parts[0]);
++        if (root == null) return;
++        JsonNode selected = parts.length == 2 ? root.at(parts[1]) : root;
++        if (selected == root && root.has("defs") && root.path("defs").has("decorator")) selected = root.path("defs").path("decorator");
++        List<String> errors = selected.isMissingNode() ? List.of("/$schema: Unknown bundled schema fragment") : ExtensionSchema.errors(expand(selected, root, 0), value);
+         if (!errors.isEmpty()) throw new WebApplicationException(Response.status(400).entity(Map.of("error", "Invalid decorator", "errors", errors.stream().limit(20).toList(), "remaining", Math.max(0, errors.size() - 20))).type("application/json").build());
+     }
+-    private JsonNode expand(JsonNode value, int depth) {
++    private JsonNode expand(JsonNode value, JsonNode root, int depth) {
+         if (depth > 50) throw new IllegalStateException("Decorator schema reference cycle");
+         if (value.isObject()) {
+             if (value.has("$ref")) {
+                 String[] parts = value.path("$ref").asText().split("#", 2);
+-                JsonNode referred = schemas.get(parts[0]);
++                JsonNode referred = parts[0].isEmpty() ? root : schemas.get(parts[0]);
+                 if (referred == null) throw new IllegalStateException("Unknown bundled decorator reference");
+-                return expand(parts.length == 2 ? referred.at(parts[1]) : referred, depth + 1);
++                return expand(parts.length == 2 ? referred.at(parts[1]) : referred, referred, depth + 1);
+             }
+             ObjectNode copy = (ObjectNode) value.deepCopy();
+-            copy.fields().forEachRemaining(entry -> copy.set(entry.getKey(), expand(entry.getValue(), depth + 1)));
++            copy.fields().forEachRemaining(entry -> copy.set(entry.getKey(), expand(entry.getValue(), root, depth + 1)));
+             return copy;
+         }
+-        if (value.isArray()) { var copy = mapper.createArrayNode(); value.forEach(item -> copy.add(expand(item, depth + 1))); return copy; }
++        if (value.isArray()) { var copy = mapper.createArrayNode(); value.forEach(item -> copy.add(expand(item, root, depth + 1))); return copy; }
+         return value;
+     }
+ }
+diff --git a/calm-hub/src/main/java/org/finos/calm/store/mongo/MongoDecoratorStore.java b/calm-hub/src/main/java/org/finos/calm/store/mongo/MongoDecoratorStore.java
+index a3340de..ef1fdd1 100644
+--- a/calm-hub/src/main/java/org/finos/calm/store/mongo/MongoDecoratorStore.java
++++ b/calm-hub/src/main/java/org/finos/calm/store/mongo/MongoDecoratorStore.java
+@@ -33,6 +33,8 @@ public class MongoDecoratorStore implements DecoratorStore {
+ 
+     private static final Logger LOG = LoggerFactory.getLogger(MongoDecoratorStore.class);
+     private static final String DECORATOR_ID_FIELD = "decoratorId";
++    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper()
++            .enable(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+     private final MongoCollection<Document> decoratorCollection;
+     private final MongoNamespaceStore namespaceStore;
+     private final MongoCounterStore counterStore;
+@@ -113,11 +115,11 @@ public class MongoDecoratorStore implements DecoratorStore {
+     public int createDecorator(String namespace, String decoratorJson) throws NamespaceNotFoundException {
+         namespaceStore.requireNamespace(namespace);
+ 
+-        Document parsedDecorator = Document.parse(decoratorJson);
++        Document parsedDecorator = indexFields(decoratorJson);
+         int id = counterStore.getNextDecoratorSequenceValue();
+         String now = org.finos.calm.store.DecoratorTimes.now();
+         Document decoratorDocument = new Document("decoratorId", id)
+-                .append("decorator", parsedDecorator).append("creationDateTime", now).append("updateDateTime", now);
++                .append("decorator", parsedDecorator).append("decoratorJson", decoratorJson).append("creationDateTime", now).append("updateDateTime", now);
+ 
+         MongoUpsertPush.pushWithDuplicateRetry(decoratorCollection,
+                 Filters.eq("namespace", namespace),
+@@ -131,11 +133,11 @@ public class MongoDecoratorStore implements DecoratorStore {
+     public void updateDecorator(String namespace, int id, String decoratorJson) throws NamespaceNotFoundException, DecoratorNotFoundException {
+         namespaceStore.requireNamespace(namespace);
+ 
+-        Document parsedDecorator = Document.parse(decoratorJson);
++        Document parsedDecorator = indexFields(decoratorJson);
+ 
+         long modified = decoratorCollection.updateOne(
+                 Filters.and(Filters.eq("namespace", namespace), Filters.eq("decorators.decoratorId", id)),
+-                Updates.set("decorators.$.decorator", parsedDecorator)
++                Updates.combine(Updates.set("decorators.$.decorator", parsedDecorator), Updates.set("decorators.$.decoratorJson", decoratorJson))
+         ).getModifiedCount();
+ 
+         if (modified == 0) {
+@@ -210,13 +212,31 @@ public class MongoDecoratorStore implements DecoratorStore {
+     }
+ 
+     private Decorator entryToDecorator(Document entry) {
+-        return Decorator.fromDocument(entry.get("decorator", Document.class)).metadata(entry.getInteger(DECORATOR_ID_FIELD), entry.getString("creationDateTime"), entry.getString("updateDateTime"), entry.getInteger("supersedes"), entry.getInteger("supersededBy"), entry.getString("supersededDateTime"));
++        return Decorator.fromDocument(entry.getString("decoratorJson") == null ? entry.get("decorator", Document.class) : parseJson(entry.getString("decoratorJson"))).metadata(entry.getInteger(DECORATOR_ID_FIELD), entry.getString("creationDateTime"), entry.getString("updateDateTime"), entry.getInteger("supersedes"), entry.getInteger("supersededBy"), entry.getString("supersededDateTime"));
++    }
++
++    private static java.util.Map<String, Object> parseJson(String json) {
++        try {
++            return JSON.readValue(json, new com.fasterxml.jackson.core.type.TypeReference<java.util.Map<String, Object>>() { });
++        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
++            throw new org.bson.json.JsonParseException("Invalid decorator JSON", e);
++        }
++    }
++
++    private static Document indexFields(String json) {
++        java.util.Map<String, Object> value = parseJson(json);
++        Document fields = new Document();
++        // Keep user JSON opaque: BSON extended JSON changes literal keys and cannot hold all JSON numbers.
++        for (String key : List.of("$schema", "unique-id", "type", "target", "target-type", "applies-to")) {
++            if (value.containsKey(key)) fields.put(key, value.get(key));
++        }
++        return fields;
+     }
+ 
+     @Override
+     public int replaceDecorator(String namespace, int id, String json, boolean append) throws NamespaceNotFoundException, DecoratorNotFoundException {
+         namespaceStore.requireNamespace(namespace);
+-        Document parsed = Document.parse(json);
++        Document parsed = indexFields(json);
+         Document ns = fetchNamespaceDocument(namespace);
+         if (ns == null) throw new DecoratorNotFoundException();
+         List<Document> before = extractDecorators(ns, namespace);
+@@ -228,8 +248,8 @@ public class MongoDecoratorStore implements DecoratorStore {
+         if (append) {
+             newId = counterStore.getNextDecoratorSequenceValue();
+             old.append("supersededBy", newId).append("supersededDateTime", now);
+-            entries.add(new Document(DECORATOR_ID_FIELD, newId).append("decorator", parsed).append("creationDateTime", now).append("updateDateTime", now).append("supersedes", id));
+-        } else old.append("decorator", parsed).append("updateDateTime", now);
++            entries.add(new Document(DECORATOR_ID_FIELD, newId).append("decorator", parsed).append("decoratorJson", json).append("creationDateTime", now).append("updateDateTime", now).append("supersedes", id));
++        } else old.append("decorator", parsed).append("decoratorJson", json).append("updateDateTime", now);
+         if (decoratorCollection.updateOne(Filters.and(Filters.eq("namespace", namespace), Filters.eq("decorators", before)), Updates.set("decorators", entries)).getModifiedCount() != 1) throw new jakarta.ws.rs.WebApplicationException(409);
+         return newId;
+     }
+diff --git a/calm-hub/src/main/java/org/finos/calm/store/nitrite/NitriteDecoratorStore.java b/calm-hub/src/main/java/org/finos/calm/store/nitrite/NitriteDecoratorStore.java
+index c86626e..63ffbce 100644
+--- a/calm-hub/src/main/java/org/finos/calm/store/nitrite/NitriteDecoratorStore.java
++++ b/calm-hub/src/main/java/org/finos/calm/store/nitrite/NitriteDecoratorStore.java
+@@ -51,7 +51,8 @@ public class NitriteDecoratorStore implements DecoratorStore {
+     private final NitriteNamespaceStore namespaceStore;
+     private final NitriteCounterStore counterStore;
+     private final Lock lock = new ReentrantLock();
+-    private final ObjectMapper objectMapper = new ObjectMapper();
++    private final ObjectMapper objectMapper = new ObjectMapper()
++            .enable(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+ 
+     @Inject
+     public NitriteDecoratorStore(@StandaloneQualifier Nitrite db, NitriteNamespaceStore namespaceStore, NitriteCounterStore counterStore) {
+diff --git a/calm-hub/src/test/java/org/finos/calm/extensions/TestDecoratorValidationShould.java b/calm-hub/src/test/java/org/finos/calm/extensions/TestDecoratorValidationShould.java
+new file mode 100644
+index 0000000..b8f53c0
+--- /dev/null
++++ b/calm-hub/src/test/java/org/finos/calm/extensions/TestDecoratorValidationShould.java
+@@ -0,0 +1,52 @@
++package org.finos.calm.extensions;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import io.quarkus.test.InjectMock;
++import io.quarkus.test.junit.QuarkusTest;
++import io.quarkus.test.junit.TestProfile;
++import jakarta.inject.Inject;
++import org.finos.calm.store.DecoratorStore;
++import org.junit.jupiter.api.Test;
++import static io.restassured.RestAssured.given;
++import static org.junit.jupiter.api.Assertions.*;
++import static org.mockito.Mockito.*;
++
++@QuarkusTest
++@TestProfile(ExtensionTestProfile.class)
++class TestDecoratorValidationShould {
++    @Inject ObjectMapper mapper;
++    @InjectMock DecoratorStore mockDecoratorStore;
++    private static final String VALID = """
++            {"$schema":"https://calm.finos.org/release/1.3/meta/decorators.json#/defs/decorator",
++             "unique-id":"valid","type":"custom","target":["/architecture"],"target-type":["architecture"],
++             "applies-to":["node"],"data":{"integer":1234567890123456789012345678901234,"literal":{"$numberInt":"003"}}}
++            """;
++    private JsonNode invoke(String json) throws Exception {
++        var init = given().contentType("application/json").accept("application/json, text/event-stream")
++                .body("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"decorator-test\",\"version\":\"1\"}}}").post("/mcp");
++        assertEquals(200, init.statusCode());
++        var request = given().contentType("application/json").accept("application/json, text/event-stream");
++        if (init.header("Mcp-Session-Id") != null) request.header("Mcp-Session-Id", init.header("Mcp-Session-Id"));
++        var rpc = mapper.createObjectNode().put("jsonrpc", "2.0").put("id", 1).put("method", "tools/call");
++        var params = rpc.putObject("params").put("name", "createDecorator");
++        params.putObject("arguments").put("namespace", "payments").put("decoratorJson", json);
++        var response = request.body(rpc.toString()).post("/mcp");
++        assertEquals(200, response.statusCode());
++        String body = response.asString();
++        if (body.startsWith("event:")) body = body.substring(body.indexOf("data:") + 5).trim();
++        return mapper.readTree(body).path("result");
++    }
++    @Test void reject_invalid_known_fragment_targets_over_rest_and_mcp_without_writes() throws Exception {
++        String invalid = VALID.replace("[\"architecture\"]", "[\"invalid\"]");
++        given().contentType("application/json").body(invalid).post("/api/calm/namespaces/payments/decorators").then().statusCode(400);
++        assertTrue(invoke(invalid).path("isError").asBoolean());
++        verifyNoInteractions(mockDecoratorStore);
++    }
++    @Test void retain_valid_arbitrary_json_at_the_shared_write_boundary() throws Exception {
++        when(mockDecoratorStore.createDecorator("payments", VALID)).thenReturn(900);
++        given().contentType("application/json").body(VALID).post("/api/calm/namespaces/payments/decorators").then().statusCode(201);
++        assertFalse(invoke(VALID).path("isError").asBoolean());
++        verify(mockDecoratorStore, times(2)).createDecorator("payments", VALID);
++    }
++}
+diff --git a/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionToolsShould.java b/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionToolsShould.java
+new file mode 100644
+index 0000000..b11c125
+--- /dev/null
++++ b/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionToolsShould.java
+@@ -0,0 +1,31 @@
++package org.finos.calm.extensions;
++
++import com.fasterxml.jackson.databind.ObjectMapper;
++import jakarta.ws.rs.core.Response;
++import org.junit.jupiter.api.Test;
++import java.nio.charset.StandardCharsets;
++import java.util.Map;
++import static org.junit.jupiter.api.Assertions.*;
++import static org.mockito.ArgumentMatchers.*;
++import static org.mockito.Mockito.*;
++
++class TestExtensionToolsShould {
++    @Test void align_json_text_and_structured_output_for_objects_arrays_and_scalars() throws Exception {
++        ObjectMapper mapper = new ObjectMapper();
++        var manifest = mapper.readTree("""
++                {"routes":[{"id":"read","method":"GET","path":"/read"}]}
++                """);
++        for (String json : new String[] {"[1,2]", "42", "\"text\"", "null", "{\"ok\":true}"}) {
++            ExtensionTools tools = new ExtensionTools(); tools.mapper = mapper;
++            tools.dispatcher = mock(ExtensionDispatcher.class);
++            when(tools.dispatcher.dispatch(anyString(), anyString(), anyString(), anyMap(), anyMap(), isNull(), any()))
++                    .thenReturn(Response.ok(json.getBytes(StandardCharsets.UTF_8)).build());
++            var command = mapper.readTree("{\"route\":\"read\",\"input\":{\"type\":\"object\"},\"output\":{}}");
++            var result = tools.invoke("test", manifest, command, Map.of());
++            assertFalse(result.isError());
++            var structured = mapper.valueToTree(result.structuredContent());
++            assertEquals(structured, mapper.readTree(result.firstContent().asText().text()));
++            assertEquals(mapper.readTree(json), structured.has("result") ? structured.get("result") : structured);
++        }
++    }
++}
+diff --git a/calm-hub/src/test/java/org/finos/calm/services/TestDecoratorPolicyShould.java b/calm-hub/src/test/java/org/finos/calm/services/TestDecoratorPolicyShould.java
+index 00bff49..4e11eca 100644
+--- a/calm-hub/src/test/java/org/finos/calm/services/TestDecoratorPolicyShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/services/TestDecoratorPolicyShould.java
+@@ -40,6 +40,18 @@ class TestDecoratorPolicyShould {
+         verifyNoInteractions(policy.store);
+     }
+ 
++    @Test void validate_the_bundled_decorator_fragment_and_base_id() throws Exception {
++        DecoratorPolicy policy = policy();
++        String valid = json().replace("https://unknown.example/schema", "https://calm.finos.org/release/1.3/meta/decorators.json#/defs/decorator")
++                .replace("\"target\":[]", "\"target\":[\"/architecture\"],\"target-type\":[\"architecture\"]")
++                .replace("\"applies-to\":[]", "\"applies-to\":[\"node\"]");
++        policy.validate(valid);
++        for (String schema : List.of(valid, valid.replace("#/defs/decorator", ""))) {
++            assertEquals(400, assertThrows(WebApplicationException.class, () -> policy.validate(schema.replace("[\"architecture\"]", "[\"invalid\"]"))).getResponse().getStatus());
++        }
++        verifyNoInteractions(policy.store);
++    }
++
+     @Test void require_the_reserved_writer_for_both_the_old_and_new_type() throws Exception {
+         String key = "calm.decorators.reserved.\"protected\".writers";
+         System.setProperty(key, "provider");
+diff --git a/calm-hub/src/test/java/org/finos/calm/store/TestDecoratorHistoryShould.java b/calm-hub/src/test/java/org/finos/calm/store/TestDecoratorHistoryShould.java
+index 69eade8..47a8dd0 100644
+--- a/calm-hub/src/test/java/org/finos/calm/store/TestDecoratorHistoryShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/store/TestDecoratorHistoryShould.java
+@@ -17,10 +17,12 @@ import static org.junit.jupiter.api.Assertions.*;
+ import static org.mockito.Mockito.*;
+ 
+ class TestDecoratorHistoryShould {
+-    private static final String JSON = "{\"$schema\":\"https://unknown.example/decorator\",\"unique-id\":\"x\",\"type\":\"custom\",\"target\":[],\"applies-to\":[],\"data\":{\"arbitrary\":{\"nested\":[1,true,\"é\"]}}}";
++    private static final String JSON = "{\"$schema\":\"https://unknown.example/decorator\",\"unique-id\":\"x\",\"type\":\"custom\",\"target\":[],\"applies-to\":[],\"data\":{\"arbitrary\":{\"nested\":[1234567890123456789012345678901234,true,\"é\",{\"$numberInt\":\"003\"}]}}}";
+     private void exercise(DecoratorStore store) throws Exception {
+         int first = store.createDecorator("history", JSON);
+         Decorator initial = store.getDecoratorById("history", first).orElseThrow();
++        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
++        assertEquals(mapper.readTree(JSON).get("data"), mapper.valueToTree(initial.getData()));
+         assertEquals(initial.getCreationDateTime(), initial.getUpdateDateTime());
+         assertTrue(initial.getCreationDateTime().matches(".*\\.\\d{3}Z"));
+         assertEquals(first, store.replaceDecorator("history", first, JSON.replace("nested", "ordinary"), false));
+@@ -50,7 +52,7 @@ class TestDecoratorHistoryShould {
+     }
+     @Test @EnabledIfSystemProperty(named = "history.mongod", matches = ".+")
+     void retain_history_on_private_real_mongo() throws Exception {
+-        Path directory = Files.createTempDirectory(Files.createDirectories(Path.of("target/history-mongo")), "db-");
++        Path directory = Files.createTempDirectory("history-mongo-");
+         int port; try (ServerSocket socket = new ServerSocket(0)) { port = socket.getLocalPort(); }
+         Process process = new ProcessBuilder(System.getProperty("history.mongod"), "--dbpath", directory.toAbsolutePath().toString(), "--bind_ip", "127.0.0.1", "--port", Integer.toString(port), "--nounixsocket", "--quiet").redirectErrorStream(true).redirectOutput(directory.resolve("mongo.log").toFile()).start();
+         try (var client = MongoClients.create("mongodb://127.0.0.1:" + port + "/?serverSelectionTimeoutMS=15000")) {
+diff --git a/calm-hub/src/test/java/org/finos/calm/store/TestDecoratorRestartShould.java b/calm-hub/src/test/java/org/finos/calm/store/TestDecoratorRestartShould.java
+new file mode 100644
+index 0000000..7a364c9
+--- /dev/null
++++ b/calm-hub/src/test/java/org/finos/calm/store/TestDecoratorRestartShould.java
+@@ -0,0 +1,146 @@
++package org.finos.calm.store;
++
++import com.fasterxml.jackson.databind.ObjectMapper;
++import com.mongodb.client.MongoClients;
++import org.bson.Document;
++import org.dizitart.no2.Nitrite;
++import org.dizitart.no2.mvstore.MVStoreModule;
++import org.finos.calm.domain.Decorator;
++import org.finos.calm.store.mongo.*;
++import org.finos.calm.store.nitrite.*;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
++import java.net.ServerSocket;
++import java.nio.file.*;
++import java.util.List;
++import java.util.concurrent.TimeUnit;
++import static org.junit.jupiter.api.Assertions.*;
++import static org.mockito.Mockito.*;
++
++class TestDecoratorRestartShould {
++    private static final String JSON = """
++            {"$schema":"https://unknown.example/schema","unique-id":"history","type":"custom",
++             "target":["/architecture"],"applies-to":["node"],
++             "data":{"integer":1234567890123456789012345678901234,"decimal":1.23456789012345678901234,"large":1e400,"literal":{"$numberInt":"003"},"nested":[null,true,{"$date":"not a date"}]}}
++            """;
++    private record Chain(int first, int second, int third, String created, String updated) { }
++
++    private Chain seed(DecoratorStore store) throws Exception {
++        int first = store.createDecorator("restart", JSON);
++        store.replaceDecorator("restart", first, JSON.replace("custom", "ordinary"), false);
++        Decorator updated = store.getDecoratorById("restart", first).orElseThrow();
++        int second = store.replaceDecorator("restart", first, JSON, true);
++        int third = store.replaceDecorator("restart", second, JSON.replace("003", "004"), true);
++        return new Chain(first, second, third, updated.getCreationDateTime(), updated.getUpdateDateTime());
++    }
++    private void assert_reopened(DecoratorStore store, Chain chain) throws Exception {
++        ObjectMapper mapper = new ObjectMapper().enable(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
++        assertEquals(List.of(chain.third), store.getDecoratorsForNamespace("restart", "/architecture", "custom"));
++        assertEquals(chain.created, store.getDecoratorById("restart", chain.first).orElseThrow().getCreationDateTime());
++        assertEquals(chain.updated, store.getDecoratorById("restart", chain.first).orElseThrow().getUpdateDateTime());
++        for (int id : List.of(chain.first, chain.second, chain.third)) {
++            var history = store.getDecoratorHistory("restart", id);
++            assertEquals(List.of(chain.third, chain.second, chain.first), history.stream().map(Decorator::getId).toList());
++            assertEquals(mapper.readTree(JSON.replace("003", "004")).get("data"), mapper.valueToTree(history.getFirst().getData()));
++            assertEquals(mapper.readTree(JSON).get("data"), mapper.valueToTree(history.get(1).getData()));
++        }
++        store.deleteDecorator("restart", chain.second);
++        assertTrue(store.getDecoratorValuesForNamespace("restart", null, null).isEmpty());
++    }
++    private Nitrite nitrite(Path file) {
++        return Nitrite.builder().loadModule(MVStoreModule.withConfig().filePath(file.toString()).build()).openOrCreate();
++    }
++    private NitriteDecoratorStore store(Nitrite db) {
++        return new NitriteDecoratorStore(db, mock(NitriteNamespaceStore.class), new NitriteCounterStore(db));
++    }
++    @Test void preserve_data_history_and_missing_legacy_times_after_nitrite_reopen() throws Exception {
++        Path file = Files.createTempDirectory("decorator-restart-").resolve("history.db");
++        Chain chain;
++        try (Nitrite db = nitrite(file)) {
++            chain = seed(store(db));
++            db.getCollection("decorators").insert(org.dizitart.no2.collection.Document.createDocument("namespace", "legacy").put("decorators", List.of(
++                    org.dizitart.no2.collection.Document.createDocument("decoratorId", 999).put("decorator", org.dizitart.no2.collection.Document.createDocument("type", "legacy")))));
++        }
++        try (Nitrite db = nitrite(file)) {
++            assert_reopened(store(db), chain);
++            Decorator legacy = store(db).getDecoratorById("legacy", 999).orElseThrow();
++            assertNull(legacy.getCreationDateTime()); assertNull(legacy.getUpdateDateTime());
++            store(db).replaceDecorator("legacy", 999, JSON, false);
++            assertNull(store(db).getDecoratorById("legacy", 999).orElseThrow().getCreationDateTime());
++        }
++    }
++    private Process start(Path directory, int port) throws Exception {
++        return new ProcessBuilder(System.getProperty("history.mongod"), "--dbpath", directory.toString(), "--bind_ip", "127.0.0.1", "--port", Integer.toString(port), "--nounixsocket", "--quiet")
++                .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(directory.resolve("mongo.log").toFile())).start();
++    }
++    private void stop(Process process) throws Exception {
++        process.destroy(); if (!process.waitFor(10, TimeUnit.SECONDS)) process.destroyForcibly().waitFor();
++    }
++    @Test void refuse_a_real_nitrite_replacement_between_delete_snapshot_and_commit() throws Exception {
++        try (Nitrite db = Nitrite.builder().openOrCreate()) {
++            var store = store(db);
++            int first = store.createDecorator("restart", JSON);
++            var field = NitriteDecoratorStore.class.getDeclaredField("lock"); field.setAccessible(true);
++            var lock = (java.util.concurrent.locks.ReentrantLock) field.get(store);
++            var deletion = new java.util.concurrent.FutureTask<Integer>(() -> {
++                try { store.deleteDecorator("restart", first); return 204; }
++                catch (jakarta.ws.rs.WebApplicationException e) { return e.getResponse().getStatus(); }
++            });
++            Thread worker = new Thread(deletion, "decorator-delete-test");
++            int second;
++            lock.lock();
++            try {
++                worker.start();
++                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
++                while (!lock.hasQueuedThread(worker) && System.nanoTime() < deadline) Thread.onSpinWait();
++                assertTrue(lock.hasQueuedThread(worker), "Delete must reach its commit lock");
++                second = store.replaceDecorator("restart", first, JSON, true);
++            } finally { lock.unlock(); }
++            assertEquals(409, deletion.get(5, TimeUnit.SECONDS));
++            assertEquals(List.of(second, first), store.getDecoratorHistory("restart", first).stream().map(Decorator::getId).toList());
++        }
++    }
++
++    private void race_mongo_delete(com.mongodb.client.MongoDatabase db) throws Exception {
++        var namespaces = mock(MongoNamespaceStore.class);
++        var writer = new MongoDecoratorStore(db, namespaces, new MongoCounterStore(db));
++        int first = writer.createDecorator("race", JSON);
++        var collection = db.getCollection("decorators");
++        var intercepted = mock(com.mongodb.client.MongoCollection.class, org.mockito.AdditionalAnswers.delegatesTo(collection));
++        var database = mock(com.mongodb.client.MongoDatabase.class);
++        when(database.getCollection("decorators")).thenReturn(intercepted);
++        int[] second = {0};
++        doAnswer(call -> {
++            second[0] = writer.replaceDecorator("race", first, JSON, true);
++            return collection.updateOne(call.getArgument(0, org.bson.conversions.Bson.class), call.getArgument(1, org.bson.conversions.Bson.class));
++        }).when(intercepted).updateOne(any(org.bson.conversions.Bson.class), any(org.bson.conversions.Bson.class));
++        var deleting = new MongoDecoratorStore(database, namespaces, new MongoCounterStore(db));
++        assertEquals(409, assertThrows(jakarta.ws.rs.WebApplicationException.class, () -> deleting.deleteDecorator("race", first)).getResponse().getStatus());
++        assertEquals(List.of(second[0], first), writer.getDecoratorHistory("race", first).stream().map(Decorator::getId).toList());
++    }
++
++    @Test @EnabledIfSystemProperty(named = "history.mongod", matches = ".+")
++    void preserve_data_history_and_missing_legacy_times_after_mongo_restart() throws Exception {
++        Path directory = Files.createTempDirectory("decorator-mongo-restart-");
++        int port; try (ServerSocket socket = new ServerSocket(0)) { port = socket.getLocalPort(); }
++        String uri = "mongodb://127.0.0.1:" + port + "/?serverSelectionTimeoutMS=15000";
++        Chain chain;
++        Process process = start(directory, port);
++        try (var client = MongoClients.create(uri)) {
++            var db = client.getDatabase("disposable"); db.runCommand(new Document("ping", 1));
++            chain = seed(new MongoDecoratorStore(db, mock(MongoNamespaceStore.class), new MongoCounterStore(db)));
++            db.getCollection("decorators").insertOne(new Document("namespace", "legacy").append("decorators", List.of(new Document("decoratorId", 999).append("decorator", new Document("type", "legacy")))));
++        } finally { stop(process); }
++        process = start(directory, port);
++        try (var client = MongoClients.create(uri)) {
++            var db = client.getDatabase("disposable"); db.runCommand(new Document("ping", 1));
++            var store = new MongoDecoratorStore(db, mock(MongoNamespaceStore.class), new MongoCounterStore(db));
++            assert_reopened(store, chain);
++            race_mongo_delete(db);
++            Decorator legacy = store.getDecoratorById("legacy", 999).orElseThrow();
++            assertNull(legacy.getCreationDateTime()); assertNull(legacy.getUpdateDateTime());
++            store.replaceDecorator("legacy", 999, JSON, false);
++            assertNull(store.getDecoratorById("legacy", 999).orElseThrow().getCreationDateTime());
++        } finally { stop(process); }
++    }
++}

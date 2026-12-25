@@ -1,0 +1,154 @@
+{
+  "id": "hub-extensions/1",
+  "outcome": "Install an extension once. A browser user, a CLI user and an MCP client can discover and invoke its declared operations under the same Hub policy. Keep deployment inspection available.",
+  "clauses": {
+    "discovery": "Install a trusted manifest at startup without rebuilding any client.",
+    "dispatch": "Use one Hub policy for the browser, CLI and Model Context Protocol (MCP).",
+    "presentation": "Render provider data in Hub and replace the dedicated deployment panel without losing the user journey.",
+    "history": "Keep the same decorator write and history semantics over REST and MCP."
+  },
+  "checks": {
+    "accepted-base": {
+      "expect": "Confirm the inherited revision and its accepted source design. Record any existing failures before editing.",
+      "evidence": "Revision, environment and independent baseline report",
+      "reviewer": "Hub maintainers",
+      "covers": [
+        "base:flow:flow-browse"
+      ]
+    },
+    "regression": {
+      "expect": "Exercise retained behaviour on this build, including operation without external extensions. Recheck prior obligations except where this intent changes them.",
+      "evidence": "Build, existing test results and before/after traces",
+      "reviewer": "Affected maintainers",
+      "covers": [
+        "base:flow:flow-browse",
+        "base:flow:flow-publish",
+        "base:relationship:mcp-to-storage",
+        "base:relationship:ui-opens-json"
+      ]
+    },
+    "release": {
+      "expect": "Build and install from clean inputs. Check packaging, docs and rollback in isolation. Do not publish.",
+      "evidence": "Install log, package inventory, documentation and rollback observations",
+      "reviewer": "Release maintainer",
+      "covers": [
+        "to:node:calm-hub-ui"
+      ]
+    },
+    "discovery": {
+      "expect": "Compare startup and registry responses with no configured extensions, with queue enabled and disabled, and with each invalid configuration. Keep backend addresses out of every client.",
+      "evidence": "Independent fixture, observed calls and results, including refusals and relevant audit or store state",
+      "reviewer": "Hub and affected client maintainers",
+      "covers": [
+        "to:node:extension-registry",
+        "to:node:extension-manifests",
+        "to:relationship:ui-to-registry",
+        "to:relationship:cli-to-registry",
+        "to:relationship:mcp-to-registry",
+        "to:relationship:registry-reads-manifests",
+        "to:relationship:calm-hub-contains"
+      ],
+      "cases": {
+        "install": "Load built-ins and <calm.extensions.dir>/<id>/extension.json once at startup. Match folder and id. Use hubApi 0 and extension.schema.json. Reject unknown fields, duplicate IDs, unresolved routes and unsupported versions. Name the offending setting or file. No runtime installation API.",
+        "routes": "Require {namespace} in namespace-scoped paths and {domain} in domain-scoped paths. For the same method prefer more literal segments. Reject overlaps with equal specificity. Require GET for screen, landing-card, designer-tab and detail-panel. Require each command path parameter in its input schema. Reject a generated tool name over 64 characters even with MCP off.",
+        "settings": "Use calm.extensions.\"<id>\".enabled (default true), order (0) and backend-url. Enabled routed extensions need a backend and signing keys. Require HTTPS except loopback or explicit allow-http. With authentication off, refuse startup unless calm.extensions.allow-without-auth=true. Views without routes need none of these exceptions or keys.",
+        "catalogue": "GET /api/calm/extensions lists enabled manifests by order then id for signed-in users. GET /api/calm/extensions/schema/0/blocks.schema.json also requires sign-in. Accept and list chat and search-provider declarations with valid routes, but do not build chat or search journeys. No streaming or provider UI code."
+      },
+      "files": {
+        "extension.schema.json": "b13f0e8e9f89422b5b2a04d138c086a824a3913336f29da3d21515afb17d616e",
+        "queue.example.json": "513695cfceb20a1ddc6ba0c904c9f28fed61d26310aec0b873a57fe0c21feef2"
+      }
+    },
+    "dispatch": {
+      "expect": "Compare provider observations for the same route across clients. For refusals before dispatch, prove zero provider calls. Inspect the signed identity and audit outcome independently of the client result.",
+      "evidence": "Independent fixture, observed calls and results, including refusals and relevant audit or store state",
+      "reviewer": "Hub and affected client maintainers",
+      "covers": [
+        "to:flow:flow-screen",
+        "to:flow:flow-command-cli",
+        "to:flow:flow-command-mcp",
+        "to:relationship:proxy-to-audit",
+        "to:node:identity-signer",
+        "to:node:extension-proxy",
+        "to:relationship:proxy-to-extension",
+        "to:relationship:proxy-to-registry",
+        "to:relationship:proxy-to-signer",
+        "to:node:hub-mcp-server",
+        "to:node:calm-cli",
+        "to:node:extension-service",
+        "to:relationship:ui-to-proxy",
+        "to:relationship:cli-to-proxy",
+        "to:relationship:mcp-to-proxy"
+      ],
+      "cases": {
+        "example": "With queue.example.json installed as queue/extension.json, calm hub ext queue list-open --arg namespace=payments --arg limit=2 and ext_queue_list-open with {\"namespace\":\"payments\",\"limit\":2} both send GET /teams/payments/open?limit=2. Return queue.reply.json as CLI JSON and MCP structured content plus JSON text. The browser designer tab uses the same route with resource context instead of limit.",
+        "cli": "Support calm hub extensions list, calm hub extensions describe <id> [command] and calm hub ext <id> <command>. Keep built-in help offline. Accept --input <file|-> and repeatable --arg key=value overriding top-level values by declared type. Print text as text. On rejection exit 1 with status and returned error. A client timeout is not proof a write failed.",
+        "tools": "With calm.mcp.enabled=true, list ext_<id>_<command> tools by name after built-ins. Set readOnlyHint for GET or readOnly. For writes default destructive to true and idempotent to false. Omit an incompatible tool with a warning, retaining the others. Support JSON Schema 2020-12 object inputs with local references; refuse remote references. Check scope before schema validation. Limit input to 1 MiB. Report invalid arguments, non-2xx and output mismatch as tool errors. Without output schema return text; wrap non-object outputs as {\"result\":value}.",
+        "routing": "Expose only declared methods at /api/calm/extensions/<id>/api/<path>. Fill single path segments from command arguments; put the rest in the query for GET and DELETE, otherwise in the JSON body. Never let a parameter select a different route. Reject unsafe or ambiguous paths (400), unknown routes (404) and wrong methods (405 with Allow). Require JSON or +json on POST even if empty and on other writes with bodies (415). REST does not promise command schema validation; providers validate their input.",
+        "authority": "Use the existing Hub entitlement checks for authenticated, read/write/admin, domain_read/domain_write/domain_admin and global_admin. Use only the matched path for namespace or domain. With authentication enabled, return 401 if signed out even with public read and 403 for insufficient rights. A user without payments access cannot gain it by putting another namespace in the query or body.",
+        "read-only": "In read-only mode allow GET and explicitly readOnly operations. Remove other routes, contributions, commands and tools, including queue request. Direct invocation of a blocked write returns 405. Hide built-in MCP write tools and refuse stale write calls. Confirm a readOnly POST still works.",
+        "identity": "Forward only Content-Type, Accept, Accept-Language, If-Match, If-None-Match and a fresh X-Calm-Hub-Identity. No caller token, cookies or supplied identity. Publish public keys at /api/calm/auth/jwks. Verify calm-ext+jwt, kid, RS256 or ES256, iss=Hub base URL, aud=extension id, sub, auth, iat, exp (60s default, 300s max), unique jti, htm, htp (relative path plus query sorted by name), hubApi, route, scope, checked ns or dom only, and bdh (base64url SHA-256 of the body only when present). Reject reuse as a Hub credential.",
+        "limits": "Default request and response limits are 1 MiB each. Check the limit and one byte over (413 request, 502 response). Default connect/request timeouts are 5/10s (504). Limit simultaneous calls per extension to 32 (503, Retry-After: 1). Never follow redirects. Mask provider failures, redirects except 304, 401, 407 and unusable replies as generic 502. Pass ETag, not Location. Mark replies private and sandbox their content.",
+        "audit": "Record EXTENSION for non-readOnly calls, including unmarked GET, after reaching the scope check. Include caller, extension, route and checked namespace/domain where applicable. Record SUCCESS, DENIED, FAILURE for a known rejection, or UNKNOWN when the provider may have committed. Include jti only if sent. Do not audit readOnly or pre-scope refusals. Compare a denied write, a successful write and a lost response. Never retry an uncertain write blindly."
+      },
+      "files": {
+        "queue.example.json": "513695cfceb20a1ddc6ba0c904c9f28fed61d26310aec0b873a57fe0c21feef2",
+        "queue.reply.json": "0556949010d478744da9c260f3a94039e9fc069f0e740971c02a732360cc77ab"
+      }
+    },
+    "presentation": {
+      "expect": "Exercise a release tracker covering all slots and a second independent manifest (queue). Record requests, displayed data and failure isolation. Verify an old deployment link and independent overlay toggles.",
+      "evidence": "Independent fixture, observed calls and results, including refusals and relevant audit or store state",
+      "reviewer": "Hub and affected client maintainers",
+      "covers": [
+        "to:node:block-renderer",
+        "to:node:extensions-tab",
+        "to:node:decorators-tab",
+        "to:flow:flow-view-deployment",
+        "base:node:deployment-panel",
+        "base:relationship:ui-uses-deployments",
+        "base:flow:flow-view-deployment",
+        "to:node:decorator-views",
+        "to:relationship:ui-opens-decorators",
+        "to:relationship:ui-opens-extensions",
+        "to:relationship:ui-draws-overlays",
+        "to:relationship:ui-renders-blocks",
+        "to:relationship:calm-hub-ui-contains"
+      ],
+      "cases": {
+        "slots": "Open /extensions/<id>/<screen> from the menu. The home card opens the first screen; use the first eligible landing-card, up to three stats or an alert fallback. Neither receives resource context. Show actions and designer tabs under Extensions for saved architectures and patterns. Closed sections send no requests. In node details refresh the detail-panel when selection changes.",
+        "context": "Send namespace, resource (type/id), resourceType, resourceId and version as query context. Send selectedElement for the selected node in a detail panel. Fill eligible path segments, never resource as one segment. For a non-readOnly action confirm the target captured at click, focus Cancel and avoid duplicate submission. Send context also as JSON except for GET and DELETE. Show completion or failure against the original target.",
+        "blocks": "Support markdown, keyValue, stats, table, cards, alert and links per blocks.schema.json. Render the queue reply in order. Ignore raw HTML, show image alt text and allow only HTTP(S) links. Wrong hubApi, missing blocks or a failed call fails that slot. Show an unknown block placeholder beside valid siblings. An undrawable known block fails only its contribution. A failed card loses its headline.",
+        "legacy": "?tab=deployments opens Decorators filtered to deployment. Allow type and $schema filters in the URL. Show all current records for the version and the selected element’s records in details. Refresh visible diagram, decorators and detail views every five seconds. Keep the stored data and built-in views available if discovery fails.",
+        "overlays": "Match a view on type or schema and target version, then apply to named nodes and relationships. Read status, time, key and label pointers relative to data. Use newest valid result per element and key; hide can clear an older result. Worst visible status wins: error, warn, info, ok. For deployment use start-time (failed error, rolled-back warn, completed ok, otherwise info). For control-evaluation use evaluated-at per control.unique-id (met ok, not-met error, not-applicable hidden). Verify a newer hidden result clears only its own control."
+      },
+      "files": {
+        "blocks.schema.json": "9992b3bf06e05752a75f59a4db46d94b8c673b7fddf19102b3e3eaf3b3ce1fd7",
+        "queue.reply.json": "0556949010d478744da9c260f3a94039e9fc069f0e740971c02a732360cc77ab"
+      }
+    },
+    "history": {
+      "expect": "Run the same writes on MongoDB and NitriteDB. Compare IDs, stored bytes, server times, links and refusal effects. Keep GitHub storage read-only.",
+      "evidence": "Independent fixture, observed calls and results, including refusals and relevant audit or store state",
+      "reviewer": "Hub and affected client maintainers",
+      "covers": [
+        "to:relationship:rest-writes-decorator",
+        "to:relationship:mcp-writes-decorator",
+        "to:relationship:decorators-to-store",
+        "to:node:decorator-writes",
+        "to:node:calm-hub-storage",
+        "to:node:mongodb",
+        "to:node:nitritedb",
+        "to:node:github-repository"
+      ],
+      "cases": {
+        "validation": "At /api/calm/namespaces/{namespace}/decorators and in MCP enforce existing permissions, 1 MiB of UTF-8 (413), string identity/type/schema fields and string-array targets and applies-to. Reject invalid known schemas (400, at most 20 errors with pointers and remaining count). An unknown schema alone is not an error. Preserve arbitrary data. Reject caller-supplied creationDateTime, updateDateTime, supersedes, supersededBy and supersededDateTime at top level (400).",
+        "writers": "Reserve a type with calm.decorators.reserved.\"<type>\".writers. None by default. Require a listed principal for each reserved old or new type (403 otherwise). Try changing away from and into a reserved type. Failed writes leave current data and history unchanged.",
+        "replacement": "An ordinary update is in place (200). If either type is reserved, append a new ID (201 and Location over REST). Link both entries outside user data. A second write to the superseded ID returns 409. Current lists exclude the old entry; GET by old ID still works. GET .../{id}/history and getDecoratorHistory return the chain newest first from either ID. A REST replacement audits UPDATE then CREATE.",
+        "times": "Hub returns UTC times with milliseconds on reads. Create sets both times. In-place updates advance updateDateTime only. Superseding sets the old history entry’s supersededDateTime without rewriting its updateDateTime. The new record gets new times. Never invent legacy creation times.",
+        "delete": "Only global_admin can delete a whole history. A concurrent replacement during deletion returns 409 without partial deletion. GitHub mode refuses decorator writes (501). Use disposable test data only."
+      }
+    }
+  },
+  "rollback": "Disable each routed extension and restart Hub. Verify its routes, commands and tools disappear. Reopen the catalogue, JSON and a legacy deployment link with built-in views enabled. Read a superseded record by ID. Do not erase history or reconstruct missing timestamps."
+}

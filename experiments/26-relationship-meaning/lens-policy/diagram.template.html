@@ -1,0 +1,44 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Layers relationship checks</title>
+<style>
+body{margin:0;font:13px/20px var(--font-sans,system-ui);color:var(--foreground,CanvasText);background:var(--background,Canvas)}
+.ui-title{font-weight:500;text-wrap:balance}.ui-sub,.ui-caption,.result{color:var(--muted-foreground,GrayText);font-size:12px}
+.choices{display:flex;gap:4px;margin:12px 0 8px;flex-wrap:wrap}
+.choices button{font:inherit;cursor:pointer;background:none;border:1px solid var(--border,lightgray);border-radius:6px;padding:5px 12px;color:inherit}
+.choices button[aria-pressed=true]{background:var(--muted,ButtonFace);border-color:var(--foreground,CanvasText)}
+.lane{display:grid;grid-template-columns:124px 1fr;align-items:center;border-bottom:1px solid var(--border,lightgray);padding:10px 0;gap:8px}
+.relation{display:grid;grid-template-columns:min(29%,130px) auto min(29%,130px);align-items:center;font-size:12px;text-align:center}
+.node{border:1px solid var(--border,lightgray);border-radius:6px;padding:8px 0}
+.verb{font-size:11px;line-height:14px;color:var(--muted-foreground,GrayText)}.verb svg{display:block;width:100%;height:12px;overflow:visible;margin-bottom:6px}
+.match .verb{color:var(--chart-1,LinkText);font-weight:500}.result{display:block;font-size:11px;line-height:16px}
+#explain{margin:12px 0 4px;max-width:65ch;text-wrap:pretty}.ui-caption{font-size:11px}
+@media(max-width:505px){.lane{grid-template-columns:1fr;gap:4px;padding:8px 0}.result{float:right;line-height:20px}.choices button{padding:4px 10px}}
+</style>
+<div class="ui-header"><div class="ui-title" id="title"></div><div class="ui-sub">All these diagrams passed the response schema. Compare them with the historical Hub rule.</div></div>
+<div class="choices" role="group" aria-label="Example"><button data-case="call-layered">Service</button><button data-case="asset-first-layered">Data asset</button><button data-case="database">Database</button></div>
+<div aria-live="polite"><div id="lanes"></div><div id="explain"></div></div>
+<div class="ui-caption">Layers, layered view. Each model gave the same result with the specification alone and with CALM. Labels use the original CALM identities.</div>
+<script>{
+const data=/*EVIDENCE*/null;
+const names={quote:'Quote engine',rates:'Rates API',prices:'Prices',db:'Database'};
+const copy={
+ 'call-layered':['Sol drew the caller as the provider.','Quote engine calls Rates API. The Serving arrow must point back to the caller because Rates API provides the service.'],
+ 'asset-first-layered':['Both models chose the wrong relationship for a data asset.','Prices is a data object. Even when it appears first in the input, Access points to Prices. Sonnet got the direction right but labelled it Serving.'],
+ 'database':['Both models treated a database as the data it stores.','Hub treats the database as infrastructure. It serves the Quote engine. The data inside it would be a separate asset.']};
+function show(key){
+ document.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.case===key)));
+ document.getElementById('title').textContent=copy[key][0];
+ document.getElementById('explain').textContent=copy[key][1];
+ const other=data[key][0].find(x=>names[x]&&x!=='quote');
+ document.getElementById('lanes').innerHTML=data[key].map(([from,type,to,match],i)=>{
+ const right=from==='quote';
+ const label=['CALM input','Historical Hub','Sonnet 5.6','GPT-6.1 Sol'][i];
+ const status=['Model','Reference',match?'Matches':'Differs',match?'Matches':'Differs'][i];
+ return `<div class="lane ${match?'match':''}"><div>${label}<span class="result">${status}</span></div>
+ <div class="relation" role="img" aria-label="${names[from]} ${type} ${names[to]}"><div class="node">Quote engine</div><div class="verb">${type}
+ <svg aria-hidden="true"><defs><marker id="tip${i}" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" refX="8" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="currentColor"/></marker></defs>
+ <line x1="${right?0:100}%" x2="${right?100:0}%" y1="6" y2="6" stroke="currentColor" stroke-width="${match?2:1.5}" stroke-dasharray="${match===false?'5 3':'none'}" marker-end="url(#tip${i})"/></svg></div><div class="node">${names[other]}</div></div></div>`;
+ }).join('');
+}
+for(const b of document.querySelectorAll('button'))b.onclick=()=>show(b.dataset.case);
+show('call-layered');
+}</script></html>

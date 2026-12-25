@@ -1,0 +1,204 @@
+diff --git a/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionDispatcher.java b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionDispatcher.java
+index 6b1a629..93360e7 100644
+--- a/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionDispatcher.java
++++ b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionDispatcher.java
+@@ -89,16 +89,23 @@ public class ExtensionDispatcher {
+         this.checker = checker;
+         this.auditService = auditService;
+         this.hubBaseUrl = hubBaseUrl.replaceAll("/+$", "");
+-        if (assertionTtlSeconds < 1 || assertionTtlSeconds > 300) {
+-            throw new ExtensionConfigException("calm.extensions.assertion-ttl-seconds must be between 1 and 300");
+-        }
+-        this.assertionTtlSeconds = assertionTtlSeconds;
++        this.assertionTtlSeconds = checkAssertionTtl(assertionTtlSeconds);
+         this.httpClient = HttpClient.newBuilder()
+                 .connectTimeout(CONNECT_TIMEOUT)
+                 .followRedirects(HttpClient.Redirect.NEVER)
+                 .build();
+     }
+ 
++    /**
++     * @throws ExtensionConfigException when the identity lifetime is outside 1 to 300 seconds
++     */
++    public static long checkAssertionTtl(long seconds) {
++        if (seconds < 1 || seconds > 300) {
++            throw new ExtensionConfigException("calm.extensions.assertion-ttl-seconds must be between 1 and 300");
++        }
++        return seconds;
++    }
++
+     /** A request to an extension route. {@code rawPath} is relative to {@code /api/calm/extensions/<id>/api}. */
+     public record DispatchRequest(String extensionId, String method, String rawPath, String rawQuery,
+                                   String contentType, byte[] body, Map<String, String> headers) {
+@@ -183,6 +190,18 @@ public class ExtensionDispatcher {
+         }
+     }
+ 
++    /**
++     * Refuses a filled path that another declared route would serve first. MCP fixes the route per command, so a
++     * parameter value such as {@code current} must not reach a different literal route.
++     *
++     * @throws DispatchException 400 when the path resolves to another route
++     */
++    public void checkRoute(LoadedExtension extension, ExtensionRoute route, DispatchRequest request) {
++        if (!match(extension, request.method(), segments(request.rawPath())).route().equals(route)) {
++            throw new DispatchException(400, "Ambiguous path.", Map.of());
++        }
++    }
++
+     /** Splits a raw path into decoded segments, refusing unsafe or ambiguous paths. */
+     static List<String> segments(String rawPath) {
+         if (rawPath == null || rawPath.isEmpty() || rawPath.equals("/")) {
+diff --git a/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionRegistry.java b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionRegistry.java
+index d20a6a5..f1ab332 100644
+--- a/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionRegistry.java
++++ b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionRegistry.java
+@@ -22,6 +22,8 @@ public class ExtensionRegistry {
+ 
+     private static final String PRIVATE_KEY = "calm.extensions.signing.private-key-file";
+     private static final String PUBLIC_KEY = "calm.extensions.signing.public-key-file";
++    private static final String ASSERTION_TTL = "calm.extensions.assertion-ttl-seconds";
++    private static final long DEFAULT_ASSERTION_TTL = 60L;
+ 
+     @Inject
+     Event<ExtensionCatalog> catalogLoaded;
+@@ -30,6 +32,8 @@ public class ExtensionRegistry {
+     private volatile Optional<ExtensionIdentitySigner> signer = Optional.empty();
+ 
+     void onStartup(@Observes StartupEvent event) {
++        ExtensionDispatcher.checkAssertionTtl(ConfigProvider.getConfig()
++                .getOptionalValue(ASSERTION_TTL, Long.class).orElse(DEFAULT_ASSERTION_TTL));
+         ExtensionCatalog loaded = ExtensionCatalog.load(
+                 key -> ConfigProvider.getConfig().getOptionalValue(key, String.class),
+                 readSchema());
+diff --git a/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionTools.java b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionTools.java
+index f3fd9c7..e1a1631 100644
+--- a/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionTools.java
++++ b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionTools.java
+@@ -82,12 +82,14 @@ public class ExtensionTools {
+             }
+             ExtensionRoute route = extension.route(command.routeId()).orElseThrow();
+             Map<String, String> params = pathParameters(route, input);
++            DispatchRequest request = request(extension, route, input, params);
++            dispatcher.checkRoute(extension, route, request);
+             dispatcher.authorize(extension, route, params, identity);
+             List<String> errors = JsonSchemaSubset.validate(command.inputSchema(), command.inputSchema(), input);
+             if (!errors.isEmpty()) {
+                 return ToolResponse.error("Invalid arguments: " + errors.get(0));
+             }
+-            DispatchResult result = dispatcher.invoke(request(extension, route, input, params), identity);
++            DispatchResult result = dispatcher.invoke(request, identity);
+             return response(command, result);
+         } catch (DispatchException e) {
+             return ToolResponse.error(e.getMessage() + " (status " + e.status() + ")");
+@@ -177,7 +179,7 @@ public class ExtensionTools {
+             return ToolResponse.error("The extension output does not match its output schema.");
+         }
+         JsonNode structured = value.isObject() ? value : MAPPER.createObjectNode().set("result", value);
+-        List<Content> content = List.of(new TextContent(MAPPER.writeValueAsString(value)));
++        List<Content> content = List.of(new TextContent(MAPPER.writeValueAsString(structured)));
+         return new ToolResponse(false, content, MAPPER.convertValue(structured, Map.class), Map.of());
+     }
+ }
+diff --git a/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionDispatcherShould.java b/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionDispatcherShould.java
+index 90625d5..9ca0f5c 100644
+--- a/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionDispatcherShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionDispatcherShould.java
+@@ -78,6 +78,7 @@ class TestExtensionDispatcherShould {
+     private Set<String> writable;
+     private AuditService audit;
+     private ExtensionDispatcher dispatcher;
++    private ExtensionRegistry registry;
+     private SecurityIdentity alice;
+ 
+     interface Responder {
+@@ -133,7 +134,7 @@ class TestExtensionDispatcherShould {
+         config.put("calm.extensions.signing.public-key-file", publicKey.toString());
+         config.put("calm.readonly", Boolean.toString(readOnly));
+         ExtensionCatalog catalog = ExtensionTestFixtures.load(config);
+-        ExtensionRegistry registry = new ExtensionRegistry();
++        registry = new ExtensionRegistry();
+         registry.install(catalog, Optional.of(ExtensionIdentitySigner.load(privateKey, publicKey)));
+         CalmHubPermissionChecker checker = new CalmHubPermissionChecker(mock(UserAccessStore.class)) {
+             @Override
+@@ -464,6 +465,31 @@ class TestExtensionDispatcherShould {
+         assertEquals(0, received.size());
+     }
+ 
++    @Test
++    void refuse_a_filled_path_that_another_declared_route_would_serve_before_any_provider_call() throws Exception {
++        String manifest = ExtensionTestFixtures.QUEUE.replace("\"scope\": \"write\"}\n",
++                "\"scope\": \"write\"},\n"
++                        + "{\"id\": \"item\", \"method\": \"GET\", \"path\": \"/item/{item}\", \"scope\": \"authenticated\", \"readOnly\": true},\n"
++                        + "{\"id\": \"current\", \"method\": \"GET\", \"path\": \"/item/current\", \"scope\": \"authenticated\", \"readOnly\": true}\n");
++        load(manifest, false, keyPath("private.pem"), keyPath("public.pem"));
++        LoadedExtension queue = registry.catalog().enabled("queue").orElseThrow();
++        ExtensionRoute item = queue.route("item").orElseThrow();
++        ExtensionRoute current = queue.route("current").orElseThrow();
++
++        DispatchRequest refused = new DispatchRequest("queue", "GET", "/item/current", null, null, null, ACCEPT);
++        assertEquals(400, assertThrows(DispatchException.class, () -> dispatcher.checkRoute(queue, item, refused)).status());
++        dispatcher.checkRoute(queue, current, refused);
++        dispatcher.checkRoute(queue, item, new DispatchRequest("queue", "GET", "/item/other", null, null, null, ACCEPT));
++        assertEquals(0, received.size());
++    }
++
++    @Test
++    void cap_the_identity_lifetime_at_300_seconds_and_fail_at_startup_above_it() {
++        assertEquals(300, ExtensionDispatcher.checkAssertionTtl(300));
++        assertThrows(ExtensionConfigException.class, () -> ExtensionDispatcher.checkAssertionTtl(301));
++        assertThrows(ExtensionConfigException.class, () -> ExtensionDispatcher.checkAssertionTtl(0));
++    }
++
+     private Path keyPath(String name) {
+         return root.resolve(name);
+     }
+diff --git a/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionToolsShould.java b/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionToolsShould.java
+index 282ed91..39e5540 100644
+--- a/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionToolsShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionToolsShould.java
+@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
+ import java.nio.file.Files;
+ import java.nio.file.Path;
+ import java.util.HashMap;
++import java.util.List;
+ import java.util.Map;
+ import java.util.function.Function;
+ 
+@@ -63,10 +64,14 @@ class TestExtensionToolsShould {
+         return ExtensionTestFixtures.load(config);
+     }
+ 
+-    @SuppressWarnings("unchecked")
+     private Function<ToolManager.ToolArguments, ToolResponse> handler(String toolName) throws IOException {
++        return handler(toolName, ExtensionTestFixtures.QUEUE);
++    }
++
++    @SuppressWarnings("unchecked")
++    private Function<ToolManager.ToolArguments, ToolResponse> handler(String toolName, String manifest) throws IOException {
+         ArgumentCaptor<Function<ToolManager.ToolArguments, ToolResponse>> captor = ArgumentCaptor.forClass(Function.class);
+-        tools.onCatalogLoaded(catalog(ExtensionTestFixtures.QUEUE));
++        tools.onCatalogLoaded(catalog(manifest));
+         verify(definitions.get(toolName)).setHandler(captor.capture());
+         return captor.getValue();
+     }
+@@ -119,6 +124,19 @@ class TestExtensionToolsShould {
+         assertTrue(response.content().get(0).asText().text().contains("\"blocks\""));
+     }
+ 
++    @Test
++    void wrap_a_non_object_output_as_result_in_both_the_text_and_the_structured_content() throws Exception {
++        String manifest = ExtensionTestFixtures.QUEUE.replace("\"commands\": {",
++                "\"commands\": {\"numbers\": {\"route\": \"summary\", \"description\": \"Numbers.\", \"input\": {\"type\": \"object\"}, \"output\": {\"type\": \"array\"}},");
++        when(dispatcher.invoke(any(), any())).thenReturn(new DispatchResult(200,
++                "[3,2]".getBytes(StandardCharsets.UTF_8), "application/json", null));
++        ToolResponse response = handler("ext_queue_numbers", manifest).apply(arguments(Map.of()));
++
++        assertFalse(response.isError());
++        assertEquals(Map.of("result", List.of(3, 2)), response.structuredContent());
++        assertEquals("{\"result\":[3,2]}", response.content().get(0).asText().text());
++    }
++
+     @Test
+     void send_a_write_as_a_json_body_without_the_path_parameter() throws Exception {
+         when(dispatcher.invoke(any(), any())).thenReturn(new DispatchResult(200, new byte[0], null, null));

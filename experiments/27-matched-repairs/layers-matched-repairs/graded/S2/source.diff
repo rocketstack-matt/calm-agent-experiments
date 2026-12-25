@@ -1,0 +1,119 @@
+--- a/calm-hub-extensions/ea-layers/project.js
++++ b/calm-hub-extensions/ea-layers/project.js
+@@ -36,5 +36,17 @@
+         }
+         for (const [source, target, tag] of pairs) if (ids.has(source) && ids.has(target)) edges.push({ id: `${r['unique-id']}:${edges.length}`, source, target, label: (r.description ?? '').slice(0, 500), tags: [tag], calm: [r['unique-id']] });
+     }
+-    return { hubApi: 0, kind: 'graph', title: view === 'application' ? 'Application cooperation' : 'Architecture layers', layout: { algorithm: 'layered', direction: 'down' }, graph: { groups, nodes, edges }, controls: [{ type: 'segmented', param: 'view', value: view, items: [{ value: 'layered', label: 'Layered' }, { value: 'application', label: 'Application' }] }] };
++    const combinedEdges = [], edgeGroups = new Map();
++    for (const edge of edges) {
++        const key = JSON.stringify([edge.source, edge.target, edge.tags[0]]);
++        if (!edgeGroups.has(key)) edgeGroups.set(key, { seen: new Set(), current: null });
++        const group = edgeGroups.get(key), relationshipId = edge.calm[0];
++        if (group.seen.has(relationshipId)) continue;
++        group.seen.add(relationshipId);
++        if (!group.current || group.current.calm.length === 32) {
++            group.current = edge;
++            combinedEdges.push(edge);
++        } else group.current.calm.push(relationshipId);
++    }
++    return { hubApi: 0, kind: 'graph', title: view === 'application' ? 'Application cooperation' : 'Architecture layers', layout: { algorithm: 'layered', direction: 'down' }, graph: { groups, nodes, edges: combinedEdges }, controls: [{ type: 'segmented', param: 'view', value: view, items: [{ value: 'layered', label: 'Layered' }, { value: 'application', label: 'Application' }] }] };
+ }
+--- a/calm-hub-extensions/ea-layers/project.test.js
++++ b/calm-hub-extensions/ea-layers/project.test.js
+@@ -114,3 +114,95 @@
+     assert.equal(reply.graph.edges[0].label.length, 500);
+     assert.deepEqual(project({ document: {} }, new URLSearchParams()).graph.nodes, []);
+ });
++
++for (const view of ['layered', 'application']) {
++    test(`${view}: combines parallel projected edges and preserves first presentation and source document`, () => {
++        const document = { nodes: [node('caller'), node('provider'), node('other')], relationships: [
++            { ...connects('first', 'caller', 'provider'), description: 'x'.repeat(550) },
++            connects('unrelated', 'other', 'provider'),
++            { ...connects('second', 'caller', 'provider'), description: 'Later label' },
++            connects('first', 'caller', 'provider'),
++            connects('reverse', 'provider', 'caller')
++        ] };
++        const before = structuredClone(document);
++        const reply = project({ document }, new URLSearchParams({ view }));
++        assert.equal(validate(reply), true, JSON.stringify(validate.errors));
++        assert.deepEqual(reply.graph.edges, [
++            { id: 'first:0', source: 'provider', target: 'caller', label: 'x'.repeat(500), tags: ['Serving'], calm: ['first', 'second'] },
++            { id: 'unrelated:1', source: 'provider', target: 'other', label: '', tags: ['Serving'], calm: ['unrelated'] },
++            { id: 'reverse:4', source: 'caller', target: 'provider', label: '', tags: ['Serving'], calm: ['reverse'] }
++        ]);
++        assert.deepEqual(document, before);
++        assert.deepEqual(project({ document }, new URLSearchParams({ view })), reply);
++    });
++
++    test(`${view}: combines Access after normalizing data asset direction`, () => {
++        const document = { nodes: [node('service'), node('asset', 'data-asset')], relationships: [
++            connects('read', 'service', 'asset'), connects('write', 'asset', 'service')
++        ] };
++        const reply = project({ document }, new URLSearchParams({ view }));
++        assert.equal(validate(reply), true, JSON.stringify(validate.errors));
++        assert.deepEqual(reply.graph.edges, [
++            { id: 'read:0', source: 'service', target: 'asset', label: '', tags: ['Access'], calm: ['read', 'write'] }
++        ]);
++    });
++
++    test(`${view}: batches distinct relationship identities at 32 without repeating earlier IDs`, () => {
++        for (const count of [1, 31, 32, 33, 64, 65]) {
++            const relationships = Array.from({ length: count }, (_, i) => connects(`call-${i}`, 'caller', 'provider'));
++            relationships.splice(Math.min(32, count), 0, connects('call-0', 'caller', 'provider'));
++            relationships.push(connects('call-0', 'caller', 'provider'), connects(`call-${count - 1}`, 'caller', 'provider'));
++            const reply = project({ document: { nodes: [node('caller'), node('provider')], relationships } }, new URLSearchParams({ view }));
++            assert.equal(validate(reply), true, JSON.stringify(validate.errors));
++            const edges = reply.graph.edges;
++            assert.equal(edges.length, Math.ceil(count / 32));
++            assert.deepEqual(edges.flatMap(e => e.calm), Array.from({ length: count }, (_, i) => `call-${i}`));
++            assert.ok(edges.every(e => e.calm.length <= 32 && e.calm.length > 0));
++            assert.equal(new Set(edges.map(e => e.id)).size, edges.length);
++            assert.ok(edges.every(e => e.source === 'provider' && e.target === 'caller' && e.tags[0] === 'Serving'));
++        }
++    });
++
++    test(`${view}: endpoint IDs with separators remain distinct`, () => {
++        const document = { nodes: ['a:b', 'c', 'a', 'b:c'].map(id => node(id)), relationships: [
++            connects('first', 'c', 'a:b'), connects('second', 'b:c', 'a')
++        ] };
++        const reply = project({ document }, new URLSearchParams({ view }));
++        assert.equal(validate(reply), true, JSON.stringify(validate.errors));
++        assert.deepEqual(edgeMeaning(reply.graph), [['Serving', 'a:b', 'c', 'first'], ['Serving', 'a', 'b:c', 'second']]);
++    });
++}
++
++test('layered: coalesces fan-out per endpoint and kind without losing relationship identities', () => {
++    const document = { nodes: [node('actor', 'actor'), node('first'), node('second')], relationships: [
++        { 'unique-id': 'interaction', 'relationship-type': { interacts: { actor: 'actor', nodes: ['first', 'first', 'second'] } } },
++        { 'unique-id': 'another', 'relationship-type': { interacts: { actor: 'actor', nodes: ['second', 'first'] } } },
++        connects('call', 'actor', 'first'),
++        { 'unique-id': 'parts', 'relationship-type': { 'composed-of': { container: 'first', nodes: ['actor', 'actor'] } } },
++        { 'unique-id': 'more-parts', 'relationship-type': { 'composed-of': { container: 'first', nodes: ['actor'] } } },
++        { 'unique-id': 'deployment', 'relationship-type': { 'deployed-in': { container: 'first', nodes: ['actor'] } } },
++        { 'unique-id': 'more-deployment', 'relationship-type': { 'deployed-in': { container: 'first', nodes: ['actor'] } } }
++    ] };
++    const reply = project({ document }, new URLSearchParams());
++    assert.equal(validate(reply), true, JSON.stringify(validate.errors));
++    assert.deepEqual(reply.graph.edges.map(e => [e.source, e.target, e.tags[0], e.calm]), [
++        ['first', 'actor', 'Serving', ['interaction', 'another', 'call']],
++        ['second', 'actor', 'Serving', ['interaction', 'another']],
++        ['first', 'actor', 'Composition', ['parts', 'more-parts']],
++        ['first', 'actor', 'Assignment', ['deployment', 'more-deployment']]
++    ]);
++});
++
++test('application: combines edges attached to composed groups without changing grouping', () => {
++    const document = { nodes: [node('bank', 'system'), node('part'), node('outside')], relationships: [
++        { 'unique-id': 'parts', 'relationship-type': { 'composed-of': { container: 'bank', nodes: ['part'] } } },
++        connects('first', 'outside', 'bank'), connects('second', 'outside', 'bank'), connects('reverse', 'bank', 'outside')
++    ] };
++    const reply = project({ document }, new URLSearchParams('view=application'));
++    assert.equal(validate(reply), true, JSON.stringify(validate.errors));
++    assert.deepEqual(reply.graph.edges.map(e => [e.source, e.target, e.calm]), [
++        ['bank', 'outside', ['first', 'second']], ['outside', 'bank', ['reverse']]
++    ]);
++    assert.deepEqual(reply.graph.groups.map(g => g.calm), [['bank']]);
++    assert.equal(reply.graph.nodes.find(n => n.id === 'part').group, 'bank');
++});

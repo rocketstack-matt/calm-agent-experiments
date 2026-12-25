@@ -1,0 +1,158 @@
+--- a/calm-hub-extensions/ea-layers/src/project.test.ts
++++ b/calm-hub-extensions/ea-layers/src/project.test.ts
+@@ -73,6 +73,118 @@
+             expect.objectContaining({ source: 'peer', target: 'component:system', calm: ['outgoing'] }),
+             expect.objectContaining({ source: 'component:system', target: 'peer', calm: ['incoming'] }),
+         ]);
++    });
++});
++
++describe('Parallel Layers edges', () => {
++    const nodes = [
++        { 'unique-id': 'a', 'node-type': 'service' },
++        { 'unique-id': 'b', 'node-type': 'service' },
++    ];
++    const connects = (id: string, source = 'a', target = 'b') => ({
++        'unique-id': id, description: `Label ${id}`,
++        'relationship-type': { connects: { source: { node: source }, destination: { node: target } } },
++    });
++
++    it.each(['layered', 'application'])('merges non-adjacent parallels, preserving presentation and direction in %s', view => {
++        const input: HubContext = { hubApi: 0, document: { nodes, relationships: [
++            connects('first'), connects('reverse', 'b', 'a'), connects('second'),
++        ] } };
++        const before = structuredClone(input);
++        const result = project(input, new URLSearchParams({ view }));
++        expect(validate(result), JSON.stringify(validate.errors)).toBe(true);
++        expect(result.graph.edges).toEqual([
++            { id: 'first:0', source: 'b', target: 'a', label: 'Label first', tags: ['Serving'], calm: ['first', 'second'] },
++            { id: 'reverse:0', source: 'a', target: 'b', label: 'Label reverse', tags: ['Serving'], calm: ['reverse'] },
++        ]);
++        expect(input).toEqual(before);
++        expect(project(input, new URLSearchParams({ view }))).toEqual(result);
++    });
++
++    it.each(['layered', 'application'])('merges Access after direction normalization in %s', view => {
++        const input: HubContext = { hubApi: 0, document: {
++            nodes: [nodes[0], { 'unique-id': 'b', 'node-type': 'data-asset' }],
++            relationships: [connects('read'), connects('write', 'b', 'a')],
++        } };
++        const result = project(input, new URLSearchParams({ view }));
++        expect(validate(result), JSON.stringify(validate.errors)).toBe(true);
++        expect(result.graph.edges).toEqual([
++            { id: 'read:0', source: 'a', target: 'b', label: 'Label read', tags: ['Access'], calm: ['read', 'write'] },
++        ]);
++    });
++
++    it.each(['layered', 'application'])('deduplicates fan-out IDs and combines the same projected kind in %s', view => {
++        const input: HubContext = { hubApi: 0, document: { nodes, relationships: [
++            { 'unique-id': 'interaction', 'relationship-type': { interacts: { actor: 'a', nodes: ['b', 'b'] } } },
++            connects('connection'),
++        ] } };
++        const result = project(input, new URLSearchParams({ view }));
++        expect(validate(result), JSON.stringify(validate.errors)).toBe(true);
++        expect(result.graph.edges).toEqual([
++            { id: 'interaction:0', source: 'b', target: 'a', label: '', tags: ['Serving'], calm: ['interaction', 'connection'] },
++        ]);
++    });
++
++    it('keeps Composition, Assignment and Serving separate on the same directed endpoints', () => {
++        const input: HubContext = { hubApi: 0, document: { nodes, relationships: [
++            { 'unique-id': 'contains', 'relationship-type': { 'composed-of': { container: 'a', nodes: ['b', 'b'] } } },
++            { 'unique-id': 'also-contains', 'relationship-type': { 'composed-of': { container: 'a', nodes: ['b'] } } },
++            { 'unique-id': 'deploys', 'relationship-type': { 'deployed-in': { container: 'a', nodes: ['b'] } } },
++            { 'unique-id': 'also-deploys', 'relationship-type': { 'deployed-in': { container: 'a', nodes: ['b'] } } },
++            connects('serves', 'b', 'a'),
++        ] } };
++        const result = project(input, new URLSearchParams());
++        expect(validate(result), JSON.stringify(validate.errors)).toBe(true);
++        expect(result.graph.edges).toEqual([
++            { id: 'contains:0', source: 'a', target: 'b', label: '', tags: ['Composition'], calm: ['contains', 'also-contains'] },
++            { id: 'deploys:0', source: 'a', target: 'b', label: '', tags: ['Assignment'], calm: ['deploys', 'also-deploys'] },
++            { id: 'serves:0', source: 'a', target: 'b', label: 'Label serves', tags: ['Serving'], calm: ['serves'] },
++        ]);
++    });
++
++    it('merges connections to generated application groups without changing their identities', () => {
++        const input: HubContext = { hubApi: 0, document: { nodes: [...nodes, { 'unique-id': 'part', 'node-type': 'service' }], relationships: [
++            { 'unique-id': 'contains', 'relationship-type': { 'composed-of': { container: 'a', nodes: ['part'] } } },
++            connects('first'), connects('second'), connects('part-call', 'part', 'b'),
++        ] } };
++        const result = project(input, new URLSearchParams({ view: 'application' }));
++        expect(validate(result), JSON.stringify(validate.errors)).toBe(true);
++        expect(result.graph.edges).toEqual([
++            { id: 'first:0', source: 'b', target: 'component:a', label: 'Label first', tags: ['Serving'], calm: ['first', 'second'] },
++            { id: 'part-call:0', source: 'b', target: 'part', label: 'Label part-call', tags: ['Serving'], calm: ['part-call'] },
++        ]);
++        expect(result.graph.groups[0].calm).toEqual(['a']);
++    });
++
++    it.each(['layered', 'application'])('bounds batches and deduplicates IDs across batch boundaries in %s', view => {
++        for (const count of [1, 31, 32, 33, 64, 65]) {
++            const relationships = Array.from({ length: count }, (_, index) => connects(`r${index}`));
++            relationships.splice(Math.min(32, count), 0, connects('r0'));
++            relationships.push(connects('r0'), connects(`r${count - 1}`));
++            const input: HubContext = { hubApi: 0, document: { nodes, relationships } };
++            const before = structuredClone(input);
++            const result = project(input, new URLSearchParams({ view }));
++            expect(validate(result), JSON.stringify(validate.errors)).toBe(true);
++            expect(result.graph.edges).toHaveLength(Math.ceil(count / 32));
++            expect(result.graph.edges.flatMap(edge => edge.calm)).toEqual(Array.from({ length: count }, (_, index) => `r${index}`));
++            result.graph.edges.forEach((edge, index) => {
++                expect(edge).toEqual({
++                    id: `r${index * 32}:0`, source: 'b', target: 'a', label: `Label r${index * 32}`, tags: ['Serving'],
++                    calm: Array.from({ length: Math.min(32, count - index * 32) }, (_, offset) => `r${index * 32 + offset}`),
++                });
++            });
++            expect(input).toEqual(before);
++        }
++    });
++
++    it.each(['layered', 'application'])('does not confuse endpoint tuples containing separators in %s', view => {
++        const input: HubContext = { hubApi: 0, document: {
++            nodes: ['a', 'b:c', 'a:b', 'c'].map(id => ({ 'unique-id': id, 'node-type': 'service' })),
++            relationships: [connects('first', 'a', 'b:c'), connects('second', 'a:b', 'c')],
++        } };
++        const result = project(input, new URLSearchParams({ view }));
++        expect(validate(result), JSON.stringify(validate.errors)).toBe(true);
++        expect(result.graph.edges.map(edge => edge.calm)).toEqual([['first'], ['second']]);
+     });
+ });
+ 
+--- a/calm-hub-extensions/ea-layers/src/project.ts
++++ b/calm-hub-extensions/ea-layers/src/project.ts
+@@ -40,7 +40,7 @@
+             metadata: type, tags: [name, shape], calm: [node['unique-id']],
+             ...(view === 'layered' ? { group: groups.find(group => group.tags.includes(`${name} Layer`))!.id } : parents.has(node['unique-id']) ? { group: parents.get(node['unique-id']) } : {}) };
+     });
+-    const edges = (context.document.relationships ?? []).flatMap(relationship => {
++    const projectedEdges = (context.document.relationships ?? []).flatMap(relationship => {
+         const type = relationship['relationship-type'];
+         const structure = type['composed-of'] ?? type['deployed-in'];
+         const ends = type.connects ? [[type.connects.source.node, type.connects.destination.node]]
+@@ -60,6 +60,25 @@
+             };
+         });
+     });
++    const edges: typeof projectedEdges = [];
++    const parallel = new Map<string, { edge: typeof projectedEdges[number]; seen: Set<string> }>();
++    for (const edge of projectedEdges) {
++        const key = JSON.stringify([edge.source, edge.target, edge.tags]);
++        const group = parallel.get(key);
++        const id = edge.calm[0];
++        if (group?.seen.has(id)) continue;
++        if (!group) {
++            parallel.set(key, { edge, seen: new Set([id]) });
++            edges.push(edge);
++        } else {
++            group.seen.add(id);
++            if (group.edge.calm.length < 32) group.edge.calm.push(id);
++            else {
++                group.edge = edge;
++                edges.push(edge);
++            }
++        }
++    }
+     return { hubApi: 0, kind: 'graph', title: view === 'layered' ? 'Architecture layers' : 'Application cooperation', layout: { algorithm: 'layered', direction: 'down' },
+         graph: { groups, nodes, edges }, controls: [{ type: 'segmented', param: 'view', label: 'View', value: view,
+             items: [{ value: 'layered', label: 'Layered' }, { value: 'application', label: 'Application' }] }] };

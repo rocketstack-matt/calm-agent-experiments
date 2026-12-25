@@ -1,0 +1,109 @@
+--- a/calm-hub-extensions/ea-layers/src/project.ts
++++ b/calm-hub-extensions/ea-layers/src/project.ts
+@@ -83,16 +83,36 @@
+         : []);
+ 
+     const edges: Edge[] = [];
++    // Parallel edges would draw on top of each other. Each direction and kind has its own entry.
++    const parallel = new Map<string, { edge: Edge; seen: Set<string> }>();
+     const add = (relationship: CalmRelationship, source: string, target: string, tag: string) => {
+         if (!shown.has(source) || !shown.has(target) || source === target) return;
+-        edges.push({
+-            id: `edge-${edges.length}`,
+-            source,
+-            target,
+-            ...(relationship.description && { label: clip(relationship.description, 500) }),
+-            tags: [tag],
+-            calm: [relationship['unique-id']].filter((id) => id.length <= 256),
+-        });
++        const id = relationship['unique-id'];
++        const key = JSON.stringify([source, target, tag]);
++        let merged = parallel.get(key);
++        if (!merged) {
++            merged = {
++                edge: {
++                    id: `edge-${edges.length}`,
++                    source,
++                    target,
++                    ...(relationship.description && { label: clip(relationship.description, 500) }),
++                    tags: [tag],
++                    calm: [],
++                },
++                seen: new Set(),
++            };
++            parallel.set(key, merged);
++            edges.push(merged.edge);
++        }
++        if (id.length > 256 || merged.seen.has(id)) return;
++        merged.seen.add(id);
++        // The lens schema limits the IDs of one edge. The next edge looks the same as the first.
++        if (merged.edge.calm.length === 32) {
++            merged.edge = { ...merged.edge, id: `edge-${edges.length}`, calm: [] };
++            edges.push(merged.edge);
++        }
++        merged.edge.calm.push(id);
+     };
+     // A database is infrastructure that serves its callers, so only a data asset is accessed.
+     const isData = (id: string) => all.get(id)?.['node-type'] === 'data-asset';
+--- a/calm-hub-extensions/ea-layers/test/project.test.ts
++++ b/calm-hub-extensions/ea-layers/test/project.test.ts
+@@ -60,6 +60,59 @@
+         });
+     });
+ 
++    describe.each(['layered', 'application'])('parallel edges in the %s view', (view) => {
++        const connects = (id: string, source: string, destination: string, description?: string) => ({
++            'unique-id': id,
++            ...(description && { description }),
++            'relationship-type': { connects: { source: { node: source }, destination: { node: destination } } },
++        });
++        const edges = (relationships: unknown[]) =>
++            projectLens({
++                hubApi: 0,
++                document: {
++                    nodes: [{ 'unique-id': 'a', 'node-type': 'service' }, { 'unique-id': 'b', 'node-type': 'service' }],
++                    relationships,
++                },
++            }, new URLSearchParams({ view })).graph.edges;
++
++        it('combines them, keeps the first presentation and each distinct ID in order', () => {
++            expect(edges([
++                connects('second', 'a', 'b', 'First label'),
++                connects('first', 'a', 'b', 'Later label'),
++                connects('second', 'a', 'b'),
++                { 'unique-id': 'person', 'relationship-type': { interacts: { actor: 'a', nodes: ['b', 'b'] } } },
++            ])).toEqual([{
++                id: 'edge-0', source: 'b', target: 'a', label: 'First label', tags: ['Serving'],
++                calm: ['second', 'first', 'person'],
++            }]);
++        });
++
++        it('keeps opposite arrows and different kinds apart', () => {
++            const result = edges([
++                connects('forward', 'a', 'b'),
++                connects('back', 'b', 'a'),
++                { 'unique-id': 'parts', 'relationship-type': { 'composed-of': { container: 'b', nodes: ['a'] } } },
++                { 'unique-id': 'runs', 'relationship-type': { 'deployed-in': { container: 'b', nodes: ['a'] } } },
++            ]).map((e) => [e.source, e.target, e.tags[0], ...e.calm]);
++            expect(result).toEqual([
++                ['b', 'a', 'Serving', 'forward'],
++                ['a', 'b', 'Serving', 'back'],
++                // The application view draws the composition as a group.
++                ...(view === 'layered' ? [['b', 'a', 'Composition', 'parts']] : []),
++                ['b', 'a', 'Assignment', 'runs'],
++            ]);
++        });
++
++        it('starts another edge after each 32 IDs', () => {
++            const ids = Array.from({ length: 65 }, (_, i) => `r${i}`);
++            const relationships = ids.map((id) => connects(id, 'a', 'b', `Label ${id}`));
++            const result = edges([...relationships, relationships[0], relationships[40]]);
++            expect(result.map((e) => e.calm)).toEqual([ids.slice(0, 32), ids.slice(32, 64), ids.slice(64)]);
++            expect(result.map((e) => e.id)).toEqual(['edge-0', 'edge-1', 'edge-2']);
++            expect(result.map((e) => e.label)).toEqual(['Label r0', 'Label r0', 'Label r0']);
++        });
++    });
++
+     it('draws a database as serving its caller', () => {
+         const graph = projectLens({
+             hubApi: 0,

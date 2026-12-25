@@ -66,4 +66,4 @@ The [original notes](hub-drift/README.md) go through every measurement.
 
 ---
 
-[← Test 22](../22-plain-paragraphs/README.md) · [All experiments](../../README.md)
+[← Test 22](../22-plain-paragraphs/README.md) · [All experiments](../../README.md) · [Test 24 →](../24-extension-framework/README.md)

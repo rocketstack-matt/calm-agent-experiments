@@ -1,0 +1,63 @@
+--- a/calm-hub-extensions/ea-layers/src/project.ts
++++ b/calm-hub-extensions/ea-layers/src/project.ts
+@@ -94,7 +94,8 @@
+             calm: [relationship['unique-id']].filter((id) => id.length <= 256),
+         });
+     };
+-    const isData = (id: string) => ['database', 'data-asset'].includes(all.get(id)?.['node-type'] ?? '');
++    // A database is not data here: it is infrastructure that provides a service.
++    const isData = (id: string) => all.get(id)?.['node-type'] === 'data-asset';
+     for (const relationship of relationships) {
+         const type = relationship['relationship-type'];
+         if (type.connects) {
+@@ -102,6 +103,7 @@
+             const target = type.connects.destination.node;
+             // ArchiMate draws serving from the provider to the consumer, and access from the user to the data.
+             if (isData(target)) add(relationship, source, target, 'Access');
++            else if (isData(source)) add(relationship, target, source, 'Access');
+             else add(relationship, target, source, 'Serving');
+         }
+         if (type.interacts) {
+--- a/calm-hub-extensions/ea-layers/test/project.test.ts
++++ b/calm-hub-extensions/ea-layers/test/project.test.ts
+@@ -26,7 +26,7 @@
+         expect(layer).toMatchObject({ user: '__layer__Business', api: '__layer__Application', db: '__layer__Technology' });
+         expect(graph.nodes.find((n) => n.id === 'odd')!.tags).toContain('Guessed');
+         expect(graph.edges.map((e) => [e.source, e.target, e.tags[0]])).toEqual([
+-            ['api', 'user', 'Serving'], ['shop', 'api', 'Composition'], ['api', 'db', 'Access'],
++            ['api', 'user', 'Serving'], ['shop', 'api', 'Composition'], ['db', 'api', 'Serving'],
+         ]);
+     });
+ 
+@@ -37,6 +37,31 @@
+         expect(graph.edges).toEqual([]);
+     });
+ 
++    const connect = (from: string, to: string, view: string) => projectLens({
++        hubApi: 0,
++        document: {
++            nodes: [
++                { 'unique-id': 'api', 'node-type': 'service' },
++                { 'unique-id': 'prices', 'node-type': 'data-asset' },
++                { 'unique-id': 'db', 'node-type': 'database' },
++            ],
++            relationships: [
++                { 'unique-id': 'link', 'relationship-type': { connects: { source: { node: from }, destination: { node: to } } } },
++            ],
++        },
++    }, new URLSearchParams({ view })).graph.edges.map((e) => [e.source, e.target, e.tags[0], ...e.calm]);
++
++    it.each(['layered', 'application'])('points access at the data asset in either order (%s view)', (view) => {
++        expect(connect('api', 'prices', view)).toEqual([['api', 'prices', 'Access', 'link']]);
++        expect(connect('prices', 'api', view)).toEqual([['api', 'prices', 'Access', 'link']]);
++    });
++
++    it('treats a database as a provider or a caller, not as data', () => {
++        expect(connect('api', 'db', 'layered')).toEqual([['db', 'api', 'Serving', 'link']]);
++        expect(connect('db', 'api', 'layered')).toEqual([['api', 'db', 'Serving', 'link']]);
++        expect(connect('prices', 'db', 'layered')).toEqual([['db', 'prices', 'Access', 'link']]);
++    });
++
+     it('refuses an unknown view', () => {
+         expect(() => lens('nope')).toThrow('Unknown view');
+     });

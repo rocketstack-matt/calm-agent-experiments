@@ -1,0 +1,1236 @@
+diff --git a/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionManifestValidator.java b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionManifestValidator.java
+new file mode 100644
+index 0000000..5ec4b9e
+--- /dev/null
++++ b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionManifestValidator.java
+@@ -0,0 +1,331 @@
++package org.finos.calm.extensions;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.node.ObjectNode;
++
++import java.util.ArrayList;
++import java.util.Iterator;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.Set;
++import java.util.regex.Pattern;
++
++/**
++ * Checks one extension.json against extension.schema.json (hubApi 0) and the Hub install rules.
++ * Every failure names the file, so the operator can fix it before the Hub starts.
++ */
++final class ExtensionManifestValidator {
++
++    private static final Pattern ID = Pattern.compile("^[a-z][a-z0-9-]*$");
++    private static final Pattern VERSION = Pattern.compile(
++            "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$");
++    private static final Pattern PATH = Pattern.compile(
++            "^/(?:[A-Za-z0-9._~-]+|\\{[A-Za-z][A-Za-z0-9_-]*\\})(?:/(?:[A-Za-z0-9._~-]+|\\{[A-Za-z][A-Za-z0-9_-]*\\}))*$|^/$");
++    private static final Pattern POINTER = Pattern.compile("^(?:/(?:[^~/]|~[01])*)*$");
++    private static final Pattern PARAM = Pattern.compile("\\{([A-Za-z][A-Za-z0-9_-]*)\\}");
++
++    private static final Set<String> TOP_FIELDS = Set.of("id", "version", "hubApi", "name", "description", "provider", "routes", "commands", "contributes");
++    private static final Set<String> ROUTE_FIELDS = Set.of("id", "method", "path", "scope", "readOnly");
++    private static final Set<String> COMMAND_FIELDS = Set.of("route", "description", "input", "output", "destructive", "idempotent");
++    private static final Set<String> ROUTE_CONTRIBUTIONS = Set.of("screen", "designer-tab", "landing-card", "detail-panel", "action", "search-provider", "chat");
++    private static final Set<String> GET_CONTRIBUTIONS = Set.of("screen", "designer-tab", "landing-card", "detail-panel");
++    private static final Set<String> CONTRIBUTION_FIELDS = Set.of("id", "title", "route");
++    private static final Set<String> DECORATOR_VIEW_FIELDS = Set.of("id", "match", "label", "overlay");
++    private static final Set<String> OVERLAY_FIELDS = Set.of("status", "map", "default", "label", "hide", "key", "time");
++    private static final Set<String> METHODS = Set.of("GET", "POST", "PUT", "PATCH", "DELETE");
++    private static final Set<String> SCOPES = Set.of("authenticated", "read", "write", "admin", "domain_read", "domain_write", "domain_admin", "global_admin");
++    private static final Set<String> NAMESPACE_SCOPES = Set.of("read", "write", "admin");
++    private static final Set<String> DOMAIN_SCOPES = Set.of("domain_read", "domain_write", "domain_admin");
++    private static final Set<String> SEVERITIES = Set.of("ok", "warn", "error", "info");
++    private static final int MAX_TOOL_NAME = 64;
++
++    private ExtensionManifestValidator() {
++    }
++
++    static ObjectNode validate(JsonNode root, String folder, String source) {
++        if (!root.isObject()) {
++            throw fail(source, "manifest must be a JSON object");
++        }
++        ObjectNode manifest = (ObjectNode) root;
++        onlyFields(manifest, TOP_FIELDS, source, "");
++
++        String id = text(manifest, "id", source, true);
++        if (!ID.matcher(id).matches()) {
++            throw fail(source, "id '" + id + "' must match " + ID.pattern());
++        }
++        if (!id.equals(folder)) {
++            throw fail(source, "id '" + id + "' does not match folder '" + folder + "'");
++        }
++        String version = text(manifest, "version", source, true);
++        if (!VERSION.matcher(version).matches()) {
++            throw fail(source, "version '" + version + "' is not semantic");
++        }
++        JsonNode hubApi = manifest.get("hubApi");
++        if (hubApi == null || !hubApi.isInt() || hubApi.asInt() != 0) {
++            throw fail(source, "hubApi must be 0");
++        }
++        text(manifest, "name", source, true);
++        text(manifest, "description", source, false);
++        text(manifest, "provider", source, false);
++
++        Map<String, ExtensionRoute> routes = validateRoutes(manifest, source);
++        validateCommands(manifest, id, routes, source);
++        validateContributes(manifest, routes, source);
++        return manifest;
++    }
++
++    static List<ExtensionRoute> routesOf(ObjectNode manifest) {
++        List<ExtensionRoute> routes = new ArrayList<>();
++        JsonNode array = manifest.get("routes");
++        if (array != null) {
++            array.forEach(node -> routes.add(ExtensionRoute.from(node)));
++        }
++        return routes;
++    }
++
++    private static Map<String, ExtensionRoute> validateRoutes(ObjectNode manifest, String source) {
++        Map<String, ExtensionRoute> byId = new LinkedHashMap<>();
++        JsonNode array = manifest.get("routes");
++        if (array == null) {
++            return byId;
++        }
++        requireArray(array, source, "routes");
++        for (JsonNode node : array) {
++            requireObject(node, source, "route");
++            onlyFields(node, ROUTE_FIELDS, source, "route ");
++            String id = text(node, "id", source, true);
++            if (!ID.matcher(id).matches()) {
++                throw fail(source, "route id '" + id + "' must match " + ID.pattern());
++            }
++            if (byId.containsKey(id)) {
++                throw fail(source, "duplicate route id '" + id + "'");
++            }
++            String method = text(node, "method", source, true);
++            if (!METHODS.contains(method)) {
++                throw fail(source, "route '" + id + "' has unsupported method '" + method + "'");
++            }
++            String path = text(node, "path", source, true);
++            if (!PATH.matcher(path).matches()) {
++                throw fail(source, "route '" + id + "' has invalid path '" + path + "'");
++            }
++            String scope = text(node, "scope", source, true);
++            if (!SCOPES.contains(scope)) {
++                throw fail(source, "route '" + id + "' has unsupported scope '" + scope + "'");
++            }
++            JsonNode readOnly = node.get("readOnly");
++            if (readOnly != null && !readOnly.isBoolean()) {
++                throw fail(source, "route '" + id + "' readOnly must be a boolean");
++            }
++            List<String> params = parameters(path);
++            if (NAMESPACE_SCOPES.contains(scope) && !params.contains("namespace")) {
++                throw fail(source, "route '" + id + "' has scope " + scope + " and needs {namespace} in its path");
++            }
++            if (DOMAIN_SCOPES.contains(scope) && !params.contains("domain")) {
++                throw fail(source, "route '" + id + "' has scope " + scope + " and needs {domain} in its path");
++            }
++            byId.put(id, ExtensionRoute.from(node));
++        }
++        List<ExtensionRoute> all = List.copyOf(byId.values());
++        for (int i = 0; i < all.size(); i++) {
++            for (int j = i + 1; j < all.size(); j++) {
++                ExtensionRoute a = all.get(i);
++                ExtensionRoute b = all.get(j);
++                if (a.method().equals(b.method()) && a.literalCount() == b.literalCount() && ExtensionRoute.overlaps(a, b)) {
++                    throw fail(source, "routes '" + a.id() + "' and '" + b.id() + "' overlap with equal specificity for " + a.method());
++                }
++            }
++        }
++        return byId;
++    }
++
++    private static void validateCommands(ObjectNode manifest, String id, Map<String, ExtensionRoute> routes, String source) {
++        JsonNode commands = manifest.get("commands");
++        if (commands == null) {
++            return;
++        }
++        requireObject(commands, source, "commands");
++        Iterator<Map.Entry<String, JsonNode>> fields = commands.fields();
++        while (fields.hasNext()) {
++            Map.Entry<String, JsonNode> entry = fields.next();
++            String name = entry.getKey();
++            if (!ID.matcher(name).matches()) {
++                throw fail(source, "command '" + name + "' must match " + ID.pattern());
++            }
++            String toolName = "ext_" + id + "_" + name;
++            if (toolName.length() > MAX_TOOL_NAME) {
++                throw fail(source, "generated tool name '" + toolName + "' is longer than " + MAX_TOOL_NAME + " characters");
++            }
++            JsonNode command = entry.getValue();
++            requireObject(command, source, "command '" + name + "'");
++            onlyFields(command, COMMAND_FIELDS, source, "command '" + name + "' ");
++            String routeId = text(command, "route", source, true);
++            ExtensionRoute route = routes.get(routeId);
++            if (route == null) {
++                throw fail(source, "command '" + name + "' references unknown route '" + routeId + "'");
++            }
++            text(command, "description", source, true);
++            JsonNode input = command.get("input");
++            if (input == null || !input.isObject() || !"object".equals(input.path("type").asText(null))) {
++                throw fail(source, "command '" + name + "' input must be an object schema with type object");
++            }
++            JsonNode properties = input.path("properties");
++            for (String param : parameters(route.path())) {
++                if (!properties.has(param)) {
++                    throw fail(source, "command '" + name + "' has no input property for path parameter '" + param + "'");
++                }
++            }
++            for (String flag : List.of("destructive", "idempotent")) {
++                JsonNode value = command.get(flag);
++                if (value != null && !value.isBoolean()) {
++                    throw fail(source, "command '" + name + "' " + flag + " must be a boolean");
++                }
++            }
++            JsonNode output = command.get("output");
++            if (output != null && !output.isObject()) {
++                throw fail(source, "command '" + name + "' output must be an object schema");
++            }
++        }
++    }
++
++    private static void validateContributes(ObjectNode manifest, Map<String, ExtensionRoute> routes, String source) {
++        JsonNode contributes = manifest.get("contributes");
++        if (contributes == null) {
++            return;
++        }
++        requireObject(contributes, source, "contributes");
++        Iterator<Map.Entry<String, JsonNode>> kinds = contributes.fields();
++        while (kinds.hasNext()) {
++            Map.Entry<String, JsonNode> kind = kinds.next();
++            String name = kind.getKey();
++            boolean routed = ROUTE_CONTRIBUTIONS.contains(name);
++            if (!routed && !"decorator-views".equals(name)) {
++                throw fail(source, "contributes has unknown kind '" + name + "'");
++            }
++            requireArray(kind.getValue(), source, "contributes." + name);
++            for (JsonNode item : kind.getValue()) {
++                requireObject(item, source, "contributes." + name + " item");
++                if (routed) {
++                    validateRouteContribution(item, name, routes, source);
++                } else {
++                    validateDecoratorView(item, source);
++                }
++            }
++        }
++    }
++
++    private static void validateRouteContribution(JsonNode item, String kind, Map<String, ExtensionRoute> routes, String source) {
++        onlyFields(item, CONTRIBUTION_FIELDS, source, "contributes." + kind + " ");
++        String id = text(item, "id", source, true);
++        if (!ID.matcher(id).matches()) {
++            throw fail(source, "contributes." + kind + " id '" + id + "' must match " + ID.pattern());
++        }
++        text(item, "title", source, true);
++        String routeId = text(item, "route", source, true);
++        ExtensionRoute route = routes.get(routeId);
++        if (route == null) {
++            throw fail(source, "contributes." + kind + " '" + id + "' references unknown route '" + routeId + "'");
++        }
++        if (GET_CONTRIBUTIONS.contains(kind) && !"GET".equals(route.method())) {
++            throw fail(source, "contributes." + kind + " '" + id + "' must use a GET route, but route '" + routeId + "' is " + route.method());
++        }
++    }
++
++    private static void validateDecoratorView(JsonNode item, String source) {
++        onlyFields(item, DECORATOR_VIEW_FIELDS, source, "contributes.decorator-views ");
++        String id = text(item, "id", source, true);
++        if (!ID.matcher(id).matches()) {
++            throw fail(source, "decorator view id '" + id + "' must match " + ID.pattern());
++        }
++        text(item, "label", source, true);
++        JsonNode match = item.get("match");
++        if (match == null || !match.isObject()) {
++            throw fail(source, "decorator view '" + id + "' needs a match object");
++        }
++        onlyFields(match, Set.of("type", "schema"), source, "decorator view '" + id + "' match ");
++        if (match.has("type") == match.has("schema")) {
++            throw fail(source, "decorator view '" + id + "' match needs exactly one of type or schema");
++        }
++        JsonNode overlay = item.get("overlay");
++        if (overlay != null) {
++            validateOverlay(overlay, id, source);
++        }
++    }
++
++    private static void validateOverlay(JsonNode overlay, String id, String source) {
++        requireObject(overlay, source, "decorator view '" + id + "' overlay");
++        onlyFields(overlay, OVERLAY_FIELDS, source, "decorator view '" + id + "' overlay ");
++        for (String pointer : List.of("status", "label", "key", "time")) {
++            if (overlay.has(pointer) && !POINTER.matcher(overlay.get(pointer).asText("!")).matches()) {
++                throw fail(source, "decorator view '" + id + "' overlay " + pointer + " must be a JSON pointer");
++            }
++        }
++        if (!overlay.has("status") || !overlay.has("map")) {
++            throw fail(source, "decorator view '" + id + "' overlay needs status and map");
++        }
++        JsonNode map = overlay.get("map");
++        requireObject(map, source, "decorator view '" + id + "' overlay map");
++        map.forEach(severity -> {
++            if (!SEVERITIES.contains(severity.asText(""))) {
++                throw fail(source, "decorator view '" + id + "' overlay map has an unsupported severity");
++            }
++        });
++        JsonNode fallback = overlay.get("default");
++        if (fallback != null && !SEVERITIES.contains(fallback.asText(""))) {
++            throw fail(source, "decorator view '" + id + "' overlay default has an unsupported severity");
++        }
++        JsonNode hide = overlay.get("hide");
++        if (hide != null) {
++            requireArray(hide, source, "decorator view '" + id + "' overlay hide");
++        }
++    }
++
++    private static List<String> parameters(String path) {
++        List<String> names = new ArrayList<>();
++        var matcher = PARAM.matcher(path);
++        while (matcher.find()) {
++            names.add(matcher.group(1));
++        }
++        return names;
++    }
++
++    private static void onlyFields(JsonNode node, Set<String> allowed, String source, String where) {
++        Iterator<String> names = node.fieldNames();
++        while (names.hasNext()) {
++            String name = names.next();
++            if (!allowed.contains(name)) {
++                throw fail(source, where + "has unknown field '" + name + "'");
++            }
++        }
++    }
++
++    private static String text(JsonNode node, String field, String source, boolean required) {
++        JsonNode value = node.get(field);
++        if (value == null) {
++            if (required) {
++                throw fail(source, "missing required field '" + field + "'");
++            }
++            return null;
++        }
++        if (!value.isTextual() || value.asText().isEmpty()) {
++            throw fail(source, "field '" + field + "' must be a non-empty string");
++        }
++        return value.asText();
++    }
++
++    private static void requireObject(JsonNode node, String source, String what) {
++        if (!node.isObject()) {
++            throw fail(source, what + " must be an object");
++        }
++    }
++
++    private static void requireArray(JsonNode node, String source, String what) {
++        if (!node.isArray()) {
++            throw fail(source, what + " must be an array");
++        }
++    }
++
++    private static IllegalStateException fail(String source, String reason) {
++        return new IllegalStateException("Invalid extension manifest " + source + ": " + reason);
++    }
++}
+diff --git a/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionRegistry.java b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionRegistry.java
+new file mode 100644
+index 0000000..4ccc617
+--- /dev/null
++++ b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionRegistry.java
+@@ -0,0 +1,172 @@
++package org.finos.calm.extensions;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import com.fasterxml.jackson.databind.node.ObjectNode;
++import io.quarkus.runtime.StartupEvent;
++import jakarta.enterprise.context.ApplicationScoped;
++import jakarta.enterprise.event.Observes;
++import jakarta.inject.Inject;
++import org.eclipse.microprofile.config.ConfigProvider;
++import org.eclipse.microprofile.config.inject.ConfigProperty;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++
++import java.io.IOException;
++import java.net.URI;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.ArrayList;
++import java.util.Comparator;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Optional;
++import java.util.Set;
++import java.util.function.Function;
++import java.util.stream.Stream;
++
++@ApplicationScoped
++public class ExtensionRegistry {
++
++    private static final Logger logger = LoggerFactory.getLogger(ExtensionRegistry.class);
++    private static final ObjectMapper MAPPER = new ObjectMapper();
++    private static final String MANIFEST_FILE = "extension.json";
++    private static final Set<String> LOOPBACK_HOSTS = Set.of("localhost", "127.0.0.1", "[::1]");
++
++    record Installed(ObjectNode manifest, int order, String backendUrl) {
++
++        String id() {
++            return manifest.get("id").asText();
++        }
++
++        boolean routed() {
++            return manifest.has("routes") && manifest.get("routes").size() > 0;
++        }
++    }
++
++    @Inject
++    @ConfigProperty(name = "calm.extensions.dir")
++    Optional<String> directory;
++
++    @Inject
++    @ConfigProperty(name = "calm.auth.enabled", defaultValue = "false")
++    boolean authEnabled;
++
++    @Inject
++    @ConfigProperty(name = "calm.extensions.allow-without-auth", defaultValue = "false")
++    boolean allowWithoutAuth;
++
++    private List<Installed> installed = List.of();
++
++    void onStartup(@Observes StartupEvent event) {
++        installed = install(
++                directory.map(Path::of).orElse(null),
++                key -> ConfigProvider.getConfig().getOptionalValue(key, String.class),
++                authEnabled,
++                allowWithoutAuth);
++        logger.info("Installed {} extension(s) from calm.extensions.dir", installed.size());
++    }
++
++    /**
++     * Enabled extension manifests, ordered by calm.extensions.&lt;id&gt;.order then id.
++     */
++    public List<ObjectNode> manifests() {
++        return installed.stream().map(Installed::manifest).toList();
++    }
++
++    static List<Installed> install(Path root, Function<String, Optional<String>> settings,
++                                   boolean authEnabled, boolean allowWithoutAuth) {
++        if (root == null) {
++            return List.of();
++        }
++        if (!Files.isDirectory(root)) {
++            throw new IllegalStateException("calm.extensions.dir '" + root + "' is not a directory");
++        }
++        List<Path> folders;
++        try (Stream<Path> listing = Files.list(root)) {
++            folders = listing.sorted().toList();
++        } catch (IOException e) {
++            throw new IllegalStateException("calm.extensions.dir '" + root + "' cannot be read", e);
++        }
++
++        Set<String> ids = new HashSet<>();
++        List<Installed> result = new ArrayList<>();
++        for (Path folder : folders) {
++            Path file = folder.resolve(MANIFEST_FILE);
++            if (!Files.isDirectory(folder) || !Files.isRegularFile(file)) {
++                continue;
++            }
++            ObjectNode manifest = ExtensionManifestValidator.validate(
++                    readJson(file), folder.getFileName().toString(), file.toString());
++            String id = manifest.get("id").asText();
++            if (!ids.add(id)) {
++                throw new IllegalStateException("Duplicate extension id '" + id + "' in " + file);
++            }
++            String prefix = "calm.extensions." + id + ".";
++            if (!settings.apply(prefix + "enabled").map(Boolean::parseBoolean).orElse(true)) {
++                continue;
++            }
++            Installed extension = new Installed(
++                    manifest,
++                    parseOrder(id, settings.apply(prefix + "order")),
++                    settings.apply(prefix + "backend-url").orElse(null));
++            if (extension.routed()) {
++                requireBackend(extension, settings, authEnabled, allowWithoutAuth);
++            }
++            result.add(extension);
++        }
++        result.sort(Comparator.comparingInt(Installed::order).thenComparing(Installed::id));
++        return List.copyOf(result);
++    }
++
++    private static void requireBackend(Installed extension, Function<String, Optional<String>> settings,
++                                       boolean authEnabled, boolean allowWithoutAuth) {
++        String id = extension.id();
++        if (extension.backendUrl() == null) {
++            throw new IllegalStateException("calm.extensions." + id + ".backend-url is required because extension '" + id + "' has routes");
++        }
++        boolean allowHttp = settings.apply("calm.extensions." + id + ".allow-http")
++                .map(Boolean::parseBoolean).orElse(false);
++        validateBackendUrl(id, extension.backendUrl(), allowHttp);
++        if (!authEnabled && !allowWithoutAuth) {
++            throw new IllegalStateException("calm.auth.enabled is false; set calm.extensions.allow-without-auth=true to serve routed extension '" + id + "'");
++        }
++    }
++
++    private static void validateBackendUrl(String id, String backendUrl, boolean allowHttp) {
++        URI uri;
++        try {
++            uri = URI.create(backendUrl);
++        } catch (IllegalArgumentException e) {
++            throw new IllegalStateException("calm.extensions." + id + ".backend-url is not a valid URL");
++        }
++        String scheme = uri.getScheme();
++        String host = uri.getHost();
++        if (scheme == null || host == null) {
++            throw new IllegalStateException("calm.extensions." + id + ".backend-url must be an absolute URL");
++        }
++        if ("https".equals(scheme)) {
++            return;
++        }
++        if ("http".equals(scheme) && (allowHttp || LOOPBACK_HOSTS.contains(host))) {
++            return;
++        }
++        throw new IllegalStateException("calm.extensions." + id + ".backend-url must use HTTPS unless it is loopback or calm.extensions." + id + ".allow-http=true");
++    }
++
++    private static int parseOrder(String id, Optional<String> value) {
++        try {
++            return value.map(Integer::parseInt).orElse(0);
++        } catch (NumberFormatException e) {
++            throw new IllegalStateException("calm.extensions." + id + ".order must be an integer");
++        }
++    }
++
++    private static JsonNode readJson(Path file) {
++        try {
++            return MAPPER.readTree(Files.readString(file));
++        } catch (IOException e) {
++            throw new IllegalStateException("Invalid extension manifest " + file + ": " + e.getMessage(), e);
++        }
++    }
++}
+diff --git a/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionRoute.java b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionRoute.java
+new file mode 100644
+index 0000000..dfa0057
+--- /dev/null
++++ b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionRoute.java
+@@ -0,0 +1,67 @@
++package org.finos.calm.extensions;
++
++import com.fasterxml.jackson.databind.JsonNode;
++
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++
++public record ExtensionRoute(String id, String method, String path, String scope, boolean readOnly) {
++
++    private static final Pattern PARAM = Pattern.compile("^\\{([A-Za-z][A-Za-z0-9_-]*)\\}$");
++
++    static ExtensionRoute from(JsonNode node) {
++        return new ExtensionRoute(
++                node.get("id").asText(),
++                node.get("method").asText(),
++                node.get("path").asText(),
++                node.get("scope").asText(),
++                node.path("readOnly").asBoolean(false));
++    }
++
++    List<String> segments() {
++        return path.equals("/") ? List.of() : List.of(path.substring(1).split("/"));
++    }
++
++    int literalCount() {
++        return (int) segments().stream().filter(s -> !PARAM.matcher(s).matches()).count();
++    }
++
++    /**
++     * Returns the parameter values for a request path, or null when the path does not match.
++     */
++    Map<String, String> match(List<String> requestSegments) {
++        List<String> template = segments();
++        if (template.size() != requestSegments.size()) {
++            return null;
++        }
++        Map<String, String> params = new LinkedHashMap<>();
++        for (int i = 0; i < template.size(); i++) {
++            Matcher param = PARAM.matcher(template.get(i));
++            if (param.matches()) {
++                params.put(param.group(1), requestSegments.get(i));
++            } else if (!template.get(i).equals(requestSegments.get(i))) {
++                return null;
++            }
++        }
++        return params;
++    }
++
++    static boolean overlaps(ExtensionRoute a, ExtensionRoute b) {
++        List<String> x = a.segments();
++        List<String> y = b.segments();
++        if (x.size() != y.size()) {
++            return false;
++        }
++        for (int i = 0; i < x.size(); i++) {
++            boolean literalX = !PARAM.matcher(x.get(i)).matches();
++            boolean literalY = !PARAM.matcher(y.get(i)).matches();
++            if (literalX && literalY && !x.get(i).equals(y.get(i))) {
++                return false;
++            }
++        }
++        return true;
++    }
++}
+diff --git a/calm-hub/src/main/java/org/finos/calm/resources/ExtensionResource.java b/calm-hub/src/main/java/org/finos/calm/resources/ExtensionResource.java
+new file mode 100644
+index 0000000..78a71ba
+--- /dev/null
++++ b/calm-hub/src/main/java/org/finos/calm/resources/ExtensionResource.java
+@@ -0,0 +1,49 @@
++package org.finos.calm.resources;
++
++import io.quarkus.security.Authenticated;
++import jakarta.inject.Inject;
++import jakarta.ws.rs.GET;
++import jakarta.ws.rs.Path;
++import jakarta.ws.rs.Produces;
++import jakarta.ws.rs.core.MediaType;
++import jakarta.ws.rs.core.Response;
++import org.eclipse.microprofile.openapi.annotations.Operation;
++import org.eclipse.microprofile.openapi.annotations.tags.Tag;
++import org.finos.calm.domain.ValueWrapper;
++import org.finos.calm.extensions.ExtensionRegistry;
++
++import java.io.IOException;
++import java.io.InputStream;
++import java.nio.charset.StandardCharsets;
++
++@Tag(name = "Extensions", description = "Installed Hub extensions")
++@Path("/api/calm/extensions")
++public class ExtensionResource {
++
++    private static final String BLOCKS_SCHEMA = "extensions/hub-api-0/blocks.schema.json";
++
++    @Inject
++    ExtensionRegistry registry;
++
++    @GET
++    @Produces(MediaType.APPLICATION_JSON)
++    @Authenticated
++    @Operation(summary = "List enabled extensions", description = "Returns the enabled extension manifests, ordered by order then id.")
++    public Response listExtensions() {
++        return Response.ok(new ValueWrapper<>(registry.manifests())).build();
++    }
++
++    @GET
++    @Path("schema/0/blocks.schema.json")
++    @Produces(MediaType.APPLICATION_JSON)
++    @Authenticated
++    @Operation(summary = "Get the blocks schema for hubApi 0", description = "Returns the JSON Schema that extension block replies must match.")
++    public Response getBlocksSchema() throws IOException {
++        try (InputStream schema = Thread.currentThread().getContextClassLoader().getResourceAsStream(BLOCKS_SCHEMA)) {
++            if (schema == null) {
++                return Response.status(Response.Status.NOT_FOUND).build();
++            }
++            return Response.ok(new String(schema.readAllBytes(), StandardCharsets.UTF_8)).build();
++        }
++    }
++}
+diff --git a/calm-hub/src/main/resources/extensions/hub-api-0/blocks.schema.json b/calm-hub/src/main/resources/extensions/hub-api-0/blocks.schema.json
+new file mode 100644
+index 0000000..391b740
+--- /dev/null
++++ b/calm-hub/src/main/resources/extensions/hub-api-0/blocks.schema.json
+@@ -0,0 +1,319 @@
++{
++  "$schema": "https://json-schema.org/draft/2020-12/schema",
++  "$id": "https://calm.finos.org/calm-hub/extensions/hub-api-0/blocks.schema.json",
++  "type": "object",
++  "properties": {
++    "hubApi": {
++      "const": 0
++    },
++    "title": {
++      "type": "string"
++    },
++    "blocks": {
++      "type": "array",
++      "items": {
++        "oneOf": [
++          {
++            "type": "object",
++            "properties": {
++              "type": {
++                "const": "markdown"
++              },
++              "text": {
++                "type": "string"
++              }
++            },
++            "required": [
++              "type",
++              "text"
++            ],
++            "additionalProperties": false
++          },
++          {
++            "type": "object",
++            "properties": {
++              "type": {
++                "const": "keyValue"
++              },
++              "items": {
++                "type": "array",
++                "items": {
++                  "type": "object",
++                  "properties": {
++                    "label": {
++                      "type": "string"
++                    },
++                    "value": {
++                      "type": [
++                        "string",
++                        "number"
++                      ]
++                    }
++                  },
++                  "required": [
++                    "label",
++                    "value"
++                  ],
++                  "additionalProperties": false
++                }
++              }
++            },
++            "required": [
++              "type",
++              "items"
++            ],
++            "additionalProperties": false
++          },
++          {
++            "type": "object",
++            "properties": {
++              "type": {
++                "const": "stats"
++              },
++              "items": {
++                "type": "array",
++                "items": {
++                  "type": "object",
++                  "properties": {
++                    "label": {
++                      "type": "string"
++                    },
++                    "value": {
++                      "type": [
++                        "string",
++                        "number"
++                      ]
++                    }
++                  },
++                  "required": [
++                    "label",
++                    "value"
++                  ],
++                  "additionalProperties": false
++                }
++              }
++            },
++            "required": [
++              "type",
++              "items"
++            ],
++            "additionalProperties": false
++          },
++          {
++            "type": "object",
++            "properties": {
++              "type": {
++                "const": "table"
++              },
++              "columns": {
++                "type": "array",
++                "items": {
++                  "type": "string"
++                }
++              },
++              "rows": {
++                "type": "array",
++                "items": {
++                  "type": "array",
++                  "items": {
++                    "$ref": "#/$defs/cell"
++                  }
++                }
++              }
++            },
++            "required": [
++              "type",
++              "columns",
++              "rows"
++            ],
++            "additionalProperties": false
++          },
++          {
++            "type": "object",
++            "properties": {
++              "type": {
++                "const": "cards"
++              },
++              "items": {
++                "type": "array",
++                "items": {
++                  "type": "object",
++                  "properties": {
++                    "title": {
++                      "type": "string"
++                    },
++                    "subtitle": {
++                      "type": "string"
++                    },
++                    "link": {
++                      "$ref": "#/$defs/link"
++                    }
++                  },
++                  "required": [
++                    "title"
++                  ],
++                  "additionalProperties": false
++                }
++              }
++            },
++            "required": [
++              "type",
++              "items"
++            ],
++            "additionalProperties": false
++          },
++          {
++            "type": "object",
++            "properties": {
++              "type": {
++                "const": "alert"
++              },
++              "tone": {
++                "enum": [
++                  "positive",
++                  "negative",
++                  "warning",
++                  "info",
++                  "neutral"
++                ]
++              },
++              "text": {
++                "type": "string"
++              }
++            },
++            "required": [
++              "type",
++              "text"
++            ],
++            "additionalProperties": false
++          },
++          {
++            "type": "object",
++            "properties": {
++              "type": {
++                "const": "links"
++              },
++              "items": {
++                "type": "array",
++                "items": {
++                  "$ref": "#/$defs/link"
++                }
++              }
++            },
++            "required": [
++              "type",
++              "items"
++            ],
++            "additionalProperties": false
++          }
++        ]
++      }
++    }
++  },
++  "required": [
++    "hubApi",
++    "blocks"
++  ],
++  "additionalProperties": false,
++  "$defs": {
++    "hub": {
++      "type": "object",
++      "properties": {
++        "namespace": {
++          "type": "string"
++        },
++        "type": {
++          "type": "string"
++        },
++        "id": {
++          "type": "string"
++        },
++        "version": {
++          "type": "string"
++        }
++      },
++      "required": [
++        "namespace",
++        "type",
++        "id",
++        "version"
++      ],
++      "additionalProperties": false
++    },
++    "link": {
++      "type": "object",
++      "properties": {
++        "label": {
++          "type": "string"
++        },
++        "href": {
++          "type": "string",
++          "pattern": "^https?://"
++        },
++        "hub": {
++          "$ref": "#/$defs/hub"
++        }
++      },
++      "required": [
++        "label"
++      ],
++      "additionalProperties": false,
++      "oneOf": [
++        {
++          "required": [
++            "href"
++          ],
++          "not": {
++            "required": [
++              "hub"
++            ]
++          }
++        },
++        {
++          "required": [
++            "hub"
++          ],
++          "not": {
++            "required": [
++              "href"
++            ]
++          }
++        }
++      ]
++    },
++    "cell": {
++      "oneOf": [
++        {
++          "type": [
++            "string",
++            "number"
++          ]
++        },
++        {
++          "type": "object",
++          "properties": {
++            "badge": {
++              "type": "string"
++            },
++            "tone": {
++              "enum": [
++                "positive",
++                "negative",
++                "warning",
++                "info",
++                "neutral"
++              ]
++            }
++          },
++          "required": [
++            "badge"
++          ],
++          "additionalProperties": false
++        },
++        {
++          "$ref": "#/$defs/link"
++        }
++      ]
++    }
++  }
++}
+diff --git a/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionManifestValidatorShould.java b/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionManifestValidatorShould.java
+new file mode 100644
+index 0000000..99199cd
+--- /dev/null
++++ b/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionManifestValidatorShould.java
+@@ -0,0 +1,137 @@
++package org.finos.calm.extensions;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import org.junit.jupiter.api.Test;
++
++import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
++import static org.junit.jupiter.api.Assertions.assertThrows;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++class TestExtensionManifestValidatorShould {
++
++    private static final ObjectMapper MAPPER = new ObjectMapper();
++
++    private static final String QUEUE = """
++            {
++              "id": "queue",
++              "version": "1.0.0",
++              "hubApi": 0,
++              "name": "Review queue",
++              "routes": [
++                {"id": "summary", "method": "GET", "path": "/summary", "scope": "authenticated", "readOnly": true},
++                {"id": "open", "method": "GET", "path": "/teams/{namespace}/open", "scope": "read", "readOnly": true},
++                {"id": "submit", "method": "POST", "path": "/teams/{namespace}/requests", "scope": "write"}
++              ],
++              "contributes": {
++                "screen": [{"id": "overview", "title": "Queue", "route": "summary"}],
++                "landing-card": [{"id": "work", "title": "Pending reviews", "route": "summary"}],
++                "designer-tab": [{"id": "pending", "title": "Open reviews", "route": "open"}],
++                "action": [{"id": "request", "title": "Request review", "route": "submit"}]
++              },
++              "commands": {
++                "list-open": {
++                  "route": "open",
++                  "description": "Show the open reviews in a namespace.",
++                  "input": {
++                    "type": "object",
++                    "properties": {"namespace": {"type": "string"}, "limit": {"type": "integer", "minimum": 1}},
++                    "required": ["namespace"]
++                  }
++                }
++              }
++            }
++            """;
++
++    @Test
++    void accept_the_queue_example_manifest() {
++        assertDoesNotThrow(() -> ExtensionManifestValidator.validate(read(QUEUE), "queue", "queue/extension.json"));
++    }
++
++    @Test
++    void reject_a_folder_that_does_not_match_the_id() {
++        assertRejected(QUEUE, "other", "does not match folder 'other'");
++    }
++
++    @Test
++    void reject_an_unknown_top_level_field() {
++        assertRejected(QUEUE.replace("\"hubApi\": 0,", "\"hubApi\": 0, \"extra\": true,"), "queue", "unknown field 'extra'");
++    }
++
++    @Test
++    void reject_an_unsupported_hub_api_version() {
++        assertRejected(QUEUE.replace("\"hubApi\": 0", "\"hubApi\": 1"), "queue", "hubApi must be 0");
++    }
++
++    @Test
++    void reject_an_unsupported_version() {
++        assertRejected(QUEUE.replace("\"1.0.0\"", "\"1.0\""), "queue", "is not semantic");
++    }
++
++    @Test
++    void reject_a_contribution_that_references_an_unknown_route() {
++        assertRejected(QUEUE.replace("\"id\": \"overview\", \"title\": \"Queue\", \"route\": \"summary\"", "\"id\": \"overview\", \"title\": \"Queue\", \"route\": \"missing\""),
++                "queue", "unknown route 'missing'");
++    }
++
++    @Test
++    void reject_a_namespace_scope_without_a_namespace_parameter() {
++        assertRejected(QUEUE.replace("\"/teams/{namespace}/open\", \"scope\": \"read\"", "\"/teams/open\", \"scope\": \"read\""),
++                "queue", "needs {namespace} in its path");
++    }
++
++    @Test
++    void reject_a_screen_that_is_not_a_get_route() {
++        assertRejected(QUEUE.replace("\"screen\": [{\"id\": \"overview\", \"title\": \"Queue\", \"route\": \"summary\"}]",
++                        "\"screen\": [{\"id\": \"overview\", \"title\": \"Queue\", \"route\": \"submit\"}]"),
++                "queue", "must use a GET route");
++    }
++
++    @Test
++    void reject_a_command_without_an_input_property_for_its_path_parameter() {
++        assertRejected(QUEUE.replace("\"properties\": {\"namespace\": {\"type\": \"string\"}, \"limit\"", "\"properties\": {\"limit\""),
++                "queue", "no input property for path parameter 'namespace'");
++    }
++
++    @Test
++    void reject_a_generated_tool_name_over_64_characters() {
++        String longName = "a".repeat(60);
++        assertRejected(QUEUE.replace("\"list-open\"", "\"" + longName + "\""),
++                "queue", "longer than 64 characters");
++    }
++
++    @Test
++    void reject_overlapping_routes_with_equal_specificity() {
++        String overlapping = QUEUE.replace("\"method\": \"POST\", \"path\": \"/teams/{namespace}/requests\"", "\"method\": \"GET\", \"path\": \"/teams/{namespace}/open\"");
++        assertRejected(overlapping, "queue", "overlap with equal specificity");
++    }
++
++    @Test
++    void reject_a_decorator_view_with_both_type_and_schema() {
++        String withView = QUEUE.replace("\"action\": [",
++                "\"decorator-views\": [{\"id\": \"v\", \"label\": \"V\", \"match\": {\"type\": \"a\", \"schema\": \"https://x\"}}],\n                \"action\": [");
++        assertRejected(withView, "queue", "needs exactly one of type or schema");
++    }
++
++    @Test
++    void reject_an_overlay_status_pointer_that_is_not_a_json_pointer() {
++        String withView = QUEUE.replace("\"action\": [",
++                "\"decorator-views\": [{\"id\": \"v\", \"label\": \"V\", \"match\": {\"type\": \"a\"}, \"overlay\": {\"status\": \"status\", \"map\": {\"ok\": \"ok\"}}}],\n                \"action\": [");
++        assertRejected(withView, "queue", "overlay status must be a JSON pointer");
++    }
++
++    private static void assertRejected(String json, String folder, String fragment) {
++        IllegalStateException error = assertThrows(IllegalStateException.class,
++                () -> ExtensionManifestValidator.validate(read(json), folder, folder + "/extension.json"));
++        assertTrue(error.getMessage().contains(fragment), () -> "Expected '" + fragment + "' in: " + error.getMessage());
++        assertTrue(error.getMessage().contains(folder + "/extension.json"), () -> "Expected the file name in: " + error.getMessage());
++    }
++
++    private static JsonNode read(String json) {
++        try {
++            return MAPPER.readTree(json);
++        } catch (Exception e) {
++            throw new IllegalArgumentException(e);
++        }
++    }
++}
+diff --git a/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionRegistryShould.java b/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionRegistryShould.java
+new file mode 100644
+index 0000000..7f2efe8
+--- /dev/null
++++ b/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionRegistryShould.java
+@@ -0,0 +1,119 @@
++package org.finos.calm.extensions;
++
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.io.TempDir;
++
++import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.HashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.Optional;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertThrows;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++class TestExtensionRegistryShould {
++
++    private static final String ROUTED = """
++            {"id": "%s", "version": "1.0.0", "hubApi": 0, "name": "%s",
++             "routes": [{"id": "summary", "method": "GET", "path": "/summary", "scope": "authenticated", "readOnly": true}]}
++            """;
++
++    private static final String VIEW_ONLY = """
++            {"id": "%s", "version": "1.0.0", "hubApi": 0, "name": "%s",
++             "contributes": {"decorator-views": [{"id": "v", "label": "V", "match": {"type": "deployment"}}]}}
++            """;
++
++    @TempDir
++    Path root;
++
++    @Test
++    void return_nothing_when_the_directory_is_not_configured() {
++        assertEquals(List.of(), ExtensionRegistry.install(null, key -> Optional.empty(), true, false));
++    }
++
++    @Test
++    void refuse_a_configured_directory_that_does_not_exist() {
++        Path missing = root.resolve("absent");
++        IllegalStateException error = assertThrows(IllegalStateException.class,
++                () -> ExtensionRegistry.install(missing, key -> Optional.empty(), true, false));
++        assertTrue(error.getMessage().contains("calm.extensions.dir"));
++    }
++
++    @Test
++    void list_enabled_extensions_by_order_then_id_and_skip_disabled_ones() throws IOException {
++        write("beta", ROUTED.formatted("beta", "Beta"));
++        write("alpha", ROUTED.formatted("alpha", "Alpha"));
++        write("gamma", ROUTED.formatted("gamma", "Gamma"));
++        write("delta", VIEW_ONLY.formatted("delta", "Delta"));
++        Map<String, String> settings = new HashMap<>();
++        settings.put("calm.extensions.beta.backend-url", "https://beta.example.com");
++        settings.put("calm.extensions.alpha.backend-url", "https://alpha.example.com");
++        settings.put("calm.extensions.alpha.order", "2");
++        settings.put("calm.extensions.beta.order", "1");
++        settings.put("calm.extensions.gamma.enabled", "false");
++        settings.put("calm.extensions.gamma.backend-url", "https://gamma.example.com");
++
++        List<ExtensionRegistry.Installed> installed = ExtensionRegistry.install(root, key -> Optional.ofNullable(settings.get(key)), true, false);
++
++        assertEquals(List.of("delta", "beta", "alpha"), installed.stream().map(ExtensionRegistry.Installed::id).toList());
++    }
++
++    @Test
++    void accept_a_view_only_extension_without_a_backend_or_authentication_exception() throws IOException {
++        write("delta", VIEW_ONLY.formatted("delta", "Delta"));
++
++        assertEquals(1, ExtensionRegistry.install(root, key -> Optional.empty(), false, false).size());
++    }
++
++    @Test
++    void refuse_a_routed_extension_without_a_backend_url() throws IOException {
++        write("queue", ROUTED.formatted("queue", "Queue"));
++        assertRefused(Map.of(), true, false, "calm.extensions.queue.backend-url is required");
++    }
++
++    @Test
++    void refuse_a_plain_http_backend_that_is_not_loopback() throws IOException {
++        write("queue", ROUTED.formatted("queue", "Queue"));
++        assertRefused(Map.of("calm.extensions.queue.backend-url", "http://queue.example.com"), true, false, "must use HTTPS");
++    }
++
++    @Test
++    void accept_plain_http_for_loopback_or_when_explicitly_allowed() throws IOException {
++        write("queue", ROUTED.formatted("queue", "Queue"));
++        assertEquals(1, ExtensionRegistry.install(root, key -> Optional.ofNullable(
++                Map.of("calm.extensions.queue.backend-url", "http://localhost:9000").get(key)), true, false).size());
++        assertEquals(1, ExtensionRegistry.install(root, key -> Optional.ofNullable(Map.of(
++                "calm.extensions.queue.backend-url", "http://queue.example.com",
++                "calm.extensions.queue.allow-http", "true").get(key)), true, false).size());
++    }
++
++    @Test
++    void refuse_a_routed_extension_when_authentication_is_off_without_the_allow_flag() throws IOException {
++        write("queue", ROUTED.formatted("queue", "Queue"));
++        assertRefused(Map.of("calm.extensions.queue.backend-url", "https://queue.example.com"), false, false,
++                "calm.extensions.allow-without-auth=true");
++    }
++
++    @Test
++    void refuse_an_invalid_order_setting() throws IOException {
++        write("queue", VIEW_ONLY.formatted("queue", "Queue"));
++        IllegalStateException error = assertThrows(IllegalStateException.class, () ->
++                ExtensionRegistry.install(root, key -> Optional.ofNullable(Map.of("calm.extensions.queue.order", "first").get(key)), true, false));
++        assertTrue(error.getMessage().contains("calm.extensions.queue.order must be an integer"));
++    }
++
++    private void assertRefused(Map<String, String> settings, boolean authEnabled, boolean allowWithoutAuth, String fragment) {
++        IllegalStateException error = assertThrows(IllegalStateException.class,
++                () -> ExtensionRegistry.install(root, key -> Optional.ofNullable(settings.get(key)), authEnabled, allowWithoutAuth));
++        assertTrue(error.getMessage().contains(fragment), () -> "Expected '" + fragment + "' in: " + error.getMessage());
++    }
++
++    private void write(String folder, String manifest) throws IOException {
++        Path dir = Files.createDirectories(root.resolve(folder));
++        Files.writeString(dir.resolve("extension.json"), manifest);
++    }
++}

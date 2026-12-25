@@ -1,0 +1,176 @@
+--- a/calm-hub-extensions/ea-layers/src/project.test.ts
++++ b/calm-hub-extensions/ea-layers/src/project.test.ts
+@@ -18,14 +18,98 @@
+         expect(result.graph.nodes.find(node => node.id === 'user')?.group).toBe('layer:Business');
+         expect(result.graph.nodes.find(node => node.id === 'api')?.group).toBe('layer:Application');
+         expect(result.graph.nodes.find(node => node.id === 'db')?.group).toBe('layer:Technology');
+-        expect(result.graph.edges[0].tags).toEqual(['Access']);
++        expect(result.graph.nodes.find(node => node.id === 'db')?.tags).toEqual(['Technology', 'Technology Service']);
++        expect(result.graph.edges).toEqual([
++            expect.objectContaining({ source: 'system', target: 'api', tags: ['Composition'], calm: ['composition'] }),
++            expect.objectContaining({ source: 'db', target: 'api', tags: ['Serving'], calm: ['read'] }),
++        ]);
+     });
+     it('shows application cooperation and groups composed parts', () => {
+         const result = project(context, new URLSearchParams({ view: 'application' }));
+         expect(validate(result), JSON.stringify(validate.errors)).toBe(true);
+-        expect(result.graph.nodes.map(node => node.id)).toEqual(['system', 'api']);
++        expect(result.graph.nodes.map(node => node.id)).toEqual(['api']);
++        expect(result.graph.groups).toEqual([expect.objectContaining({ id: 'component:system', calm: ['system'] })]);
+         expect(result.graph.nodes.find(node => node.id === 'api')?.group).toBe('component:system');
+         expect(result.graph.edges).toEqual([]);
+     });
+     it('refuses an unsupported view', () => expect(() => project(context, new URLSearchParams({ view: 'unsafe' }))).toThrow());
++    it.each(['layered', 'application'])('keeps empty documents valid in %s view', view => {
++        const result = project({ hubApi: 0, document: {} }, new URLSearchParams({ view }));
++        expect(validate(result), JSON.stringify(validate.errors)).toBe(true);
++        expect(result.graph.nodes).toEqual([]);
++        expect(result.graph.edges).toEqual([]);
++        expect(result.controls[0].value).toBe(view);
++    });
++    it.each(['layered', 'application'])('does not project dangling endpoints in %s view', view => {
++        const missing: HubContext = { hubApi: 0, document: { ...context.document, nodes: [] } };
++        expect(project(missing, new URLSearchParams({ view })).graph.edges).toEqual([]);
++    });
++    it.each(['layered', 'application'])('does not confuse generated group IDs with CALM identities in %s view', view => {
++        const document = structuredClone(context.document);
++        const collision = view === 'layered' ? 'layer:Application' : 'component:system';
++        document.nodes!.push({ 'unique-id': collision, 'node-type': 'service', name: 'API' });
++        document.relationships!.push({ 'unique-id': 'outside', 'relationship-type': { connects: { source: { node: collision }, destination: { node: 'system' } } } });
++        const result = project({ hubApi: 0, document }, new URLSearchParams({ view }));
++        expect(validate(result), JSON.stringify(validate.errors)).toBe(true);
++        const elements = [...result.graph.nodes, ...result.graph.groups];
++        expect(new Set(elements.map(element => element.id)).size).toBe(elements.length);
++        const edge = result.graph.edges.find(edge => edge.calm[0] === 'outside')!;
++        expect(elements.find(element => element.id === edge.source)?.calm).toEqual(['system']);
++        expect(elements.find(element => element.id === edge.target)?.calm).toEqual([collision]);
++    });
++    it('reuses component groups for multiple compositions and retains connections in both directions', () => {
++        const document = structuredClone(context.document);
++        document.nodes!.push({ 'unique-id': 'peer', 'node-type': 'service' });
++        document.relationships!.push(
++            { 'unique-id': 'more-parts', 'relationship-type': { 'composed-of': { container: 'system', nodes: ['peer'] } } },
++            { 'unique-id': 'outgoing', 'relationship-type': { connects: { source: { node: 'system' }, destination: { node: 'peer' } } } },
++            { 'unique-id': 'incoming', 'relationship-type': { connects: { source: { node: 'peer' }, destination: { node: 'system' } } } },
++        );
++        const result = project({ hubApi: 0, document }, new URLSearchParams({ view: 'application' }));
++        expect(validate(result), JSON.stringify(validate.errors)).toBe(true);
++        expect(result.graph.groups).toHaveLength(1);
++        expect(result.graph.nodes.every(node => node.group === 'component:system')).toBe(true);
++        expect(result.graph.edges).toEqual([
++            expect.objectContaining({ source: 'peer', target: 'component:system', calm: ['outgoing'] }),
++            expect.objectContaining({ source: 'component:system', target: 'peer', calm: ['incoming'] }),
++        ]);
++    });
+ });
++
++interface ApprovedCase {
++    given: { view: string; document: HubContext['document'] };
++    expect: {
++        edges: Array<{ type: string; source: string; target: string; relationship: string }>;
++        visible?: string[];
++        group?: { parent: string; child: string };
++    };
++}
++const spec = JSON.parse(readFileSync(new URL('../../../layers.spec.json', import.meta.url), 'utf8')) as { cases: Record<string, ApprovedCase> };
++describe('Approved Layers meaning examples', () => {
++    it.each(Object.entries(spec.cases))('%s', (_name, example) => {
++        const result = project({ hubApi: 0, document: example.given.document }, new URLSearchParams({ view: example.given.view }));
++        expect(validate(result), JSON.stringify(validate.errors)).toBe(true);
++        const elements = [...result.graph.nodes, ...result.graph.groups];
++        expect(new Set(elements.map(element => element.id)).size).toBe(elements.length);
++        const identity = (id: string) => {
++            const element = elements.find(element => element.id === id);
++            expect(element?.calm).toHaveLength(1);
++            return element!.calm[0];
++        };
++        const edges = result.graph.edges.map(edge => {
++            expect(edge.calm).toHaveLength(1);
++            expect(edge.tags).toHaveLength(1);
++            return { type: edge.tags[0], source: identity(edge.source), target: identity(edge.target), relationship: edge.calm[0] };
++        });
++        expect(edges).toHaveLength(example.expect.edges.length);
++        expect(edges).toEqual(expect.arrayContaining(example.expect.edges));
++        for (const id of example.expect.visible ?? []) expect(result.graph.nodes.some(node => node.calm[0] === id)).toBe(true);
++        if (example.expect.group) {
++            const { parent, child } = example.expect.group;
++            const group = result.graph.groups.find(group => group.calm[0] === parent)!;
++            expect(group).toBeDefined();
++            expect(result.graph.nodes.some(node => node.calm[0] === child && node.group === group.id)).toBe(true);
++            expect(result.graph.edges.some(edge => edge.source === group.id)).toBe(true);
++        }
++    });
++});
+--- a/calm-hub-extensions/ea-layers/src/project.ts
++++ b/calm-hub-extensions/ea-layers/src/project.ts
+@@ -8,30 +8,57 @@
+     const all = context.document.nodes ?? [];
+     const selected = all.filter(node => view === 'layered' || layer(node['node-type']) === 'Application');
+     const ids = new Set(selected.map(node => node['unique-id']));
++    const byId = new Map(all.map(node => [node['unique-id'], node]));
++    const drawingIds = new Set(ids);
++    const groupId = (base: string) => {
++        let id = base.slice(0, 120), suffix = 0;
++        while (drawingIds.has(id)) id = `${base.slice(0, 120)}:${++suffix}`;
++        drawingIds.add(id);
++        return id;
++    };
+     const composed = (context.document.relationships ?? []).flatMap(r => r['relationship-type']['composed-of'] ? [r['relationship-type']['composed-of']] : []);
+     const parents = new Map<string, string>();
+-    const groups = view === 'layered' ? ['Business', 'Application', 'Technology'].map(name => ({ id: `layer:${name}`, label: `${name} layer`, tags: [`${name} Layer`], calm: [] as string[] })) : [];
++    const components = new Map<string, string>();
++    const groups: Array<{ id: string; label: string; tags: string[]; calm: string[]; parent?: string }> = view === 'layered'
++        ? ['Business', 'Application', 'Technology'].map(name => ({ id: groupId(`layer:${name}`), label: `${name} layer`, tags: [`${name} Layer`], calm: [] })) : [];
+     if (view === 'application') for (const composition of composed) {
+-        if (!ids.has(composition!.container) || !composition!.nodes.some(id => ids.has(id))) continue;
++        if (!ids.has(composition!.container) || !composition!.nodes.some(id => ids.has(id) && id !== composition!.container)) continue;
+         const parent = composition!.container;
+-        groups.push({ id: `component:${parent}`, label: all.find(n => n['unique-id'] === parent)?.name ?? parent, tags: ['Application Component'], calm: [parent] });
+-        for (const child of composition!.nodes) if (ids.has(child) && child !== parent) parents.set(child, `component:${parent}`);
++        if (!components.has(parent)) {
++            const id = groupId(`component:${parent}`);
++            components.set(parent, id);
++            groups.push({ id, label: (byId.get(parent)?.name ?? parent).slice(0, 200), tags: ['Application Component'], calm: [parent] });
++        }
++        for (const child of composition!.nodes) if (ids.has(child) && child !== parent) parents.set(child, components.get(parent)!);
+     }
+-    const nodes = selected.map(node => {
++    for (const group of groups) if (parents.has(group.calm[0])) group.parent = parents.get(group.calm[0]);
++    const nodes = selected.filter(node => !components.has(node['unique-id'])).map(node => {
+         const type = node['node-type'], name = layer(type);
+-        const shape = name === 'Business' ? 'Business Actor' : name === 'Application' ? 'Application Component'
+-            : type === 'database' ? 'Data Object' : type.includes('network') ? 'Communication Network' : 'System Software';
++        const shape = type === 'data-asset' ? 'Data Object' : name === 'Business' ? 'Business Actor' : name === 'Application' ? 'Application Component'
++            : type === 'database' ? 'Technology Service' : type.includes('network') ? 'Communication Network' : 'System Software';
+         return { id: node['unique-id'], label: (node.name ?? node['unique-id']).slice(0, 200), description: (node.description ?? '').slice(0, 500),
+             metadata: type, tags: [name, shape], calm: [node['unique-id']],
+-            ...(view === 'layered' ? { group: `layer:${name}` } : parents.has(node['unique-id']) ? { group: parents.get(node['unique-id']) } : {}) };
++            ...(view === 'layered' ? { group: groups.find(group => group.tags.includes(`${name} Layer`))!.id } : parents.has(node['unique-id']) ? { group: parents.get(node['unique-id']) } : {}) };
+     });
+     const edges = (context.document.relationships ?? []).flatMap(relationship => {
+         const type = relationship['relationship-type'];
+-        const ends = type.connects ? [[type.connects.source.node, type.connects.destination.node]] : type.interacts ? type.interacts.nodes.map(id => [type.interacts!.actor, id]) : [];
+-        return ends.filter(([source, target]) => ids.has(source) && ids.has(target)).map(([source, target], index) => ({
+-            id: `${relationship['unique-id']}:${index}`, source, target, label: (relationship.description ?? '').slice(0, 500),
+-            tags: [all.find(n => n['unique-id'] === target)?.['node-type'] === 'database' ? 'Access' : 'Serving'], calm: [relationship['unique-id']],
+-        }));
++        const structure = type['composed-of'] ?? type['deployed-in'];
++        const ends = type.connects ? [[type.connects.source.node, type.connects.destination.node]]
++            : type.interacts ? type.interacts.nodes.map(id => [type.interacts!.actor, id])
++            : view === 'layered' && structure ? structure.nodes.map(id => [structure.container, id]) : [];
++        return ends.filter(([source, target]) => ids.has(source) && ids.has(target)).map(([from, to], index) => {
++            let source = from, target = to;
++            let tag = type['composed-of'] ? 'Composition' : type['deployed-in'] ? 'Assignment' : 'Serving';
++            if (type.connects && ((byId.get(from)?.['node-type'] === 'service' && byId.get(to)?.['node-type'] === 'data-asset')
++                || (byId.get(to)?.['node-type'] === 'service' && byId.get(from)?.['node-type'] === 'data-asset'))) {
++                tag = 'Access';
++                if (byId.get(from)?.['node-type'] === 'data-asset') [source, target] = [to, from];
++            } else if (tag === 'Serving') [source, target] = [to, from];
++            return {
++                id: `${relationship['unique-id']}:${index}`, source: components.get(source) ?? source, target: components.get(target) ?? target, label: (relationship.description ?? '').slice(0, 500),
++                tags: [tag], calm: [relationship['unique-id']],
++            };
++        });
+     });
+     return { hubApi: 0, kind: 'graph', title: view === 'layered' ? 'Architecture layers' : 'Application cooperation', layout: { algorithm: 'layered', direction: 'down' },
+         graph: { groups, nodes, edges }, controls: [{ type: 'segmented', param: 'view', label: 'View', value: view,

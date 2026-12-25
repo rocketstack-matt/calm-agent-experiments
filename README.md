@@ -1,6 +1,6 @@
 # CALM agent experiments
 
-Do coding agents need [CALM](https://calm.finos.org/), an open format for describing software architecture? In December 2026 I ran 23 experiments to find out. This is the evidence behind a paper I'm writing for [Accidental Architect](https://www.accidental-architect.com).
+Do coding agents need [CALM](https://calm.finos.org/), an open format for describing software architecture? Tests 1 to 23 are the evidence behind a paper I'm writing for [Accidental Architect](https://www.accidental-architect.com). Tests 24 to 29 came later. I wanted to see what happened when one agent had to build on another's work for several large changes in a row.
 
 **The short answer:** telling agents the design made the difference, as long as the model was up to the job. CALM and the Markdown we built to compare it with mostly tied. In most of the tests that Markdown had component IDs, a table of connections, numbered rules and its own checker, so it had become an architecture model of sorts. When we ran the largest job again with the design in ordinary paragraphs, they did about as well. And when agents had to keep their own records through 200 real changes, ordinary dated notes ended up as accurate as CALM.
 
@@ -45,6 +45,13 @@ Pick a question. Each experiment has its own folder, with a README that says wha
 | | **Ordinary Markdown against CALM** | |
 | [22](experiments/22-plain-paragraphs/README.md) | Does the large migration need an index? | Met the design: plain paragraphs 7/12, indexed prose 4/6, CALM 4/6 |
 | [23](experiments/23-two-hundred-changes/README.md) | Does a record stay right for 200 changes? | Updates missed: dated notes 64/300, indexed prose 46/300, CALM 69/300 |
+| | **Building Hub extensions** | |
+| [24](experiments/24-extension-framework/README.md) | Does adding CALM to a detailed specification help? | The main journey worked in 2/3 with the spec alone and 2/3 with CALM |
+| [25](experiments/25-repair-and-handover/README.md) | Can another agent build on the repair? | 4/6 progressed and all four passed 59/59 checks |
+| [26](experiments/26-relationship-meaning/README.md) | Did the arrows mean the right thing? | 64/64 replies were valid. Only 30/64 matched the examples |
+| [27](experiments/27-matched-repairs/README.md) | Does the guide matter when the tests are the same? | Each guide: 4/4 repairs and 4/4 follow-ups passed |
+| [28](experiments/28-verification-profiles/README.md) | Which checks can we reuse? | 3 profiles caught 7/7 planted Hub faults. A new code reader got 3/7 cases wrong |
+| [29](experiments/29-five-handovers/README.md) | Can a design survive five large handovers? | Both histories reached 5/5. Both protected Undo and both missed a publication race |
 
 If you only read four, I'd start with [13](experiments/13-canvas-migration/README.md) for the main comparison, [23](experiments/23-two-hundred-changes/README.md) for what happened when agents had to keep the record themselves, [5](experiments/05-what-passing-tests-miss/README.md) for how a rule gets lost while every test passes, and [15](experiments/15-stronger-checks/README.md) for the test we got wrong.
 
@@ -58,7 +65,7 @@ If you only read four, I'd start with [13](experiments/13-canvas-migration/READM
 | Dated notes | Ordinary Markdown notes, added to when something changes, with the old ones kept |
 | CALM | The same components, connections and rules as CALM JSON |
 | Guided | Had the design, in any format |
-| Haiku, Sonnet, Sol | Claude Haiku 5.5, Claude Sonnet 5.6 and GPT-6.2 Sol. The reviewers in test 19 were GPT-6.1 Sol |
+| Haiku, Sonnet, Sol | Claude Haiku 5.5, Claude Sonnet 5.6 and GPT-6.2 Sol. The reviewers in test 19 and the Sol runs in tests 24 to 29 used GPT-6.1 Sol |
 | Hub, Canvas | CALM Hub, which stores and draws architectures, and the visual editor in CALM's VS Code extension |
 | Decorator | A CALM file that attaches extra information to an architecture without changing it |
 
@@ -72,7 +79,7 @@ The samples are small, most conditions ran once and everything used one codebase
 | [`shared`](shared/README.md) | Evidence that belongs to more than one experiment |
 | [`prototype`](prototype/README.md) | A worked example of recording what a change is meant to do |
 
-Inside the evidence folders you'll find a second README with the original notes. Agents wrote those while the work was going on. They're more detailed and much more technical, and some use earlier names for things. I've left the evidence exactly as it was recorded, except that test 23 leaves out its copies of other people's pull requests.
+Inside the evidence folders you'll find the original study notes. Agents wrote those while the work was going on. They're more detailed and much more technical, and some use earlier names for things. Test 23 leaves out copies of other people's pull requests. Tests 27 and 29 explain the privacy edits. [Test 29](experiments/29-five-handovers/README.md) links to the large replay archive and includes a smaller example you can check here.
 
 ## Check the scores
 
@@ -82,7 +89,7 @@ You need Linux and Node 26.
 ./verify.sh
 ```
 
-It rescores tests 1, 4, 5, 6 and 13 to 23 from the saved evidence. It doesn't call a model or run any of the agents' patches. The rest need a checkout of the [FINOS monorepo](https://github.com/finos/architecture-as-code), and their notes say how. Rerunning the agents will give you different answers.
+It rescores tests 1, 4, 5, 6 and 13 to 29 from the saved evidence. It doesn't call a model or run any of the agents' patches. The rest need a checkout of the [FINOS monorepo](https://github.com/finos/architecture-as-code), and their notes say how. Rerunning the agents will give you different answers.
 
 Agents wrote the patches, and none of them has been merged or reviewed for release. Treat them as untrusted code, and use a disposable machine without credentials if you want to build one. The checksums show that a file hasn't changed. They don't show who made it or when.
 

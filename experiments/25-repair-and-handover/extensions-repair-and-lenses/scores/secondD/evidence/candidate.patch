@@ -1,0 +1,2161 @@
+diff --git a/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionManifestValidator.java b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionManifestValidator.java
+index 5ec4b9e..2e00efc 100644
+--- a/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionManifestValidator.java
++++ b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionManifestValidator.java
+@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
+ import com.fasterxml.jackson.databind.node.ObjectNode;
+ 
+ import java.util.ArrayList;
++import java.util.HashSet;
+ import java.util.Iterator;
+ import java.util.LinkedHashMap;
+ import java.util.List;
+@@ -26,7 +27,12 @@ final class ExtensionManifestValidator {
+     private static final Pattern PARAM = Pattern.compile("\\{([A-Za-z][A-Za-z0-9_-]*)\\}");
+ 
+     private static final Set<String> TOP_FIELDS = Set.of("id", "version", "hubApi", "name", "description", "provider", "routes", "commands", "contributes");
+-    private static final Set<String> ROUTE_FIELDS = Set.of("id", "method", "path", "scope", "readOnly");
++    private static final Set<String> ROUTE_FIELDS = Set.of("id", "method", "path", "scope", "readOnly", "hubData");
++    private static final Set<String> HUB_DATA = Set.of("document", "detailed-architectures", "c4-mapping");
++    private static final String LENS_KIND = "diagram-lens";
++    private static final Set<String> LENS_FIELDS = Set.of("id", "title", "description", "route", "appliesTo", "params", "notation");
++    private static final Set<String> RESERVED_LENS_IDS = Set.of("calm", "json");
++    private static final Pattern NOTATION_FILE = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]*\\.json$");
+     private static final Set<String> COMMAND_FIELDS = Set.of("route", "description", "input", "output", "destructive", "idempotent");
+     private static final Set<String> ROUTE_CONTRIBUTIONS = Set.of("screen", "designer-tab", "landing-card", "detail-panel", "action", "search-provider", "chat");
+     private static final Set<String> GET_CONTRIBUTIONS = Set.of("screen", "designer-tab", "landing-card", "detail-panel");
+@@ -124,6 +130,9 @@ final class ExtensionManifestValidator {
+             if (DOMAIN_SCOPES.contains(scope) && !params.contains("domain")) {
+                 throw fail(source, "route '" + id + "' has scope " + scope + " and needs {domain} in its path");
+             }
++            if (node.has("hubData")) {
++                validateHubData(id, method, scope, readOnly, params, node.get("hubData"), source);
++            }
+             byId.put(id, ExtensionRoute.from(node));
+         }
+         List<ExtensionRoute> all = List.copyOf(byId.values());
+@@ -198,6 +207,14 @@ final class ExtensionManifestValidator {
+         while (kinds.hasNext()) {
+             Map.Entry<String, JsonNode> kind = kinds.next();
+             String name = kind.getKey();
++            if (LENS_KIND.equals(name)) {
++                requireArray(kind.getValue(), source, "contributes." + name);
++                for (JsonNode item : kind.getValue()) {
++                    requireObject(item, source, "contributes." + name + " item");
++                    validateLens(item, routes, source);
++                }
++                continue;
++            }
+             boolean routed = ROUTE_CONTRIBUTIONS.contains(name);
+             if (!routed && !"decorator-views".equals(name)) {
+                 throw fail(source, "contributes has unknown kind '" + name + "'");
+@@ -231,6 +248,53 @@ final class ExtensionManifestValidator {
+         }
+     }
+ 
++    private static void validateLens(JsonNode item, Map<String, ExtensionRoute> routes, String source) {
++        onlyFields(item, LENS_FIELDS, source, "contributes." + LENS_KIND + " ");
++        String id = text(item, "id", source, true);
++        if (!ID.matcher(id).matches()) {
++            throw fail(source, "contributes." + LENS_KIND + " id '" + id + "' must match " + ID.pattern());
++        }
++        if (RESERVED_LENS_IDS.contains(id)) {
++            throw fail(source, "contributes." + LENS_KIND + " id '" + id + "' is reserved");
++        }
++        text(item, "title", source, true);
++        text(item, "description", source, false);
++        String routeId = text(item, "route", source, true);
++        if (!routes.containsKey(routeId)) {
++            throw fail(source, "contributes." + LENS_KIND + " '" + id + "' references unknown route '" + routeId + "'");
++        }
++        String notation = text(item, "notation", source, true);
++        if (!NOTATION_FILE.matcher(notation).matches()) {
++            throw fail(source, "contributes." + LENS_KIND + " '" + id + "' has invalid notation file '" + notation + "'");
++        }
++        for (String field : List.of("appliesTo", "params")) {
++            if (item.has(field)) {
++                requireObject(item.get(field), source, "contributes." + LENS_KIND + " '" + id + "' " + field);
++            }
++        }
++    }
++
++    private static void validateHubData(String routeId, String method, String scope, JsonNode readOnly,
++                                        List<String> params, JsonNode hubData, String source) {
++        requireArray(hubData, source, "route '" + routeId + "' hubData");
++        if (!"POST".equals(method) || !"read".equals(scope) || readOnly == null || !readOnly.asBoolean()) {
++            throw fail(source, "route '" + routeId + "' with hubData must be a readOnly POST with scope read");
++        }
++        if (!params.containsAll(List.of("namespace", "resourceType", "resourceId"))) {
++            throw fail(source, "route '" + routeId + "' with hubData needs {namespace}, {resourceType} and {resourceId} in its path");
++        }
++        Set<String> kinds = new HashSet<>();
++        for (JsonNode kind : hubData) {
++            if (!kind.isTextual() || !HUB_DATA.contains(kind.asText())) {
++                throw fail(source, "route '" + routeId + "' has unsupported hubData " + kind);
++            }
++            kinds.add(kind.asText());
++        }
++        if (kinds.contains("detailed-architectures") && !kinds.contains("document")) {
++            throw fail(source, "route '" + routeId + "' with hubData detailed-architectures also needs document");
++        }
++    }
++
+     private static void validateDecoratorView(JsonNode item, String source) {
+         onlyFields(item, DECORATOR_VIEW_FIELDS, source, "contributes.decorator-views ");
+         String id = text(item, "id", source, true);
+diff --git a/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionRegistry.java b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionRegistry.java
+index ff55d47..a3e7991 100644
+--- a/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionRegistry.java
++++ b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionRegistry.java
+@@ -20,7 +20,9 @@ import java.nio.file.Path;
+ import java.util.ArrayList;
+ import java.util.Comparator;
+ import java.util.HashSet;
++import java.util.LinkedHashMap;
+ import java.util.List;
++import java.util.Map;
+ import java.util.Optional;
+ import java.util.Set;
+ import java.util.function.Function;
+@@ -32,9 +34,10 @@ public class ExtensionRegistry {
+     private static final Logger logger = LoggerFactory.getLogger(ExtensionRegistry.class);
+     private static final ObjectMapper MAPPER = new ObjectMapper();
+     private static final String MANIFEST_FILE = "extension.json";
++    private static final String LENS_KIND = "diagram-lens";
+     private static final Set<String> LOOPBACK_HOSTS = Set.of("localhost", "127.0.0.1", "[::1]");
+ 
+-    record Installed(ObjectNode manifest, int order, String backendUrl) {
++    record Installed(ObjectNode manifest, int order, String backendUrl, Map<String, String> notations) {
+ 
+         String id() {
+             return manifest.get("id").asText();
+@@ -88,6 +91,16 @@ public class ExtensionRegistry {
+         return installed.stream().map(Installed::manifest).toList();
+     }
+ 
++    /**
++     * The notation text of an enabled diagram lens, as it was validated at start-up.
++     */
++    public Optional<String> notation(String extensionId, String lensId) {
++        return installed.stream()
++                .filter(extension -> extension.id().equals(extensionId))
++                .findFirst()
++                .map(extension -> extension.notations().get(lensId));
++    }
++
+     static List<Installed> install(Path root, Function<String, Optional<String>> settings,
+                                    boolean authEnabled, boolean allowWithoutAuth) {
+         if (root == null) {
+@@ -104,6 +117,7 @@ public class ExtensionRegistry {
+         }
+ 
+         Set<String> ids = new HashSet<>();
++        Set<String> lensIds = new HashSet<>();
+         List<Installed> result = new ArrayList<>();
+         for (Path folder : folders) {
+             Path file = folder.resolve(MANIFEST_FILE);
+@@ -123,7 +137,8 @@ public class ExtensionRegistry {
+             Installed extension = new Installed(
+                     manifest,
+                     parseOrder(id, settings.apply(prefix + "order")),
+-                    settings.apply(prefix + "backend-url").orElse(null));
++                    settings.apply(prefix + "backend-url").orElse(null),
++                    loadNotations(folder, manifest, lensIds));
+             if (extension.routed()) {
+                 requireBackend(extension, settings, authEnabled, allowWithoutAuth);
+             }
+@@ -133,6 +148,24 @@ public class ExtensionRegistry {
+         return List.copyOf(result);
+     }
+ 
++    private static Map<String, String> loadNotations(Path folder, ObjectNode manifest, Set<String> lensIds) {
++        Map<String, String> notations = new LinkedHashMap<>();
++        for (JsonNode lens : manifest.path("contributes").path(LENS_KIND)) {
++            String lensId = lens.get("id").asText();
++            Path file = folder.resolve(lens.get("notation").asText());
++            if (!lensIds.add(lensId)) {
++                throw new IllegalStateException("Duplicate diagram lens id '" + lensId + "' in " + file);
++            }
++            if (!Files.isRegularFile(file)) {
++                throw new IllegalStateException("Diagram lens '" + lensId + "' has no notation file " + file);
++            }
++            String notation = readNotation(file);
++            LensNotationValidator.validate(notation, file.toString());
++            notations.put(lensId, notation);
++        }
++        return Map.copyOf(notations);
++    }
++
+     private static void requireBackend(Installed extension, Function<String, Optional<String>> settings,
+                                        boolean authEnabled, boolean allowWithoutAuth) {
+         String id = extension.id();
+@@ -176,6 +209,14 @@ public class ExtensionRegistry {
+         }
+     }
+ 
++    private static String readNotation(Path file) {
++        try {
++            return Files.readString(file);
++        } catch (IOException e) {
++            throw new IllegalStateException("Diagram lens notation " + file + " cannot be read", e);
++        }
++    }
++
+     private static JsonNode readJson(Path file) {
+         try {
+             return MAPPER.readTree(Files.readString(file));
+diff --git a/calm-hub/src/main/java/org/finos/calm/extensions/LensNotationValidator.java b/calm-hub/src/main/java/org/finos/calm/extensions/LensNotationValidator.java
+new file mode 100644
+index 0000000..e21190f
+--- /dev/null
++++ b/calm-hub/src/main/java/org/finos/calm/extensions/LensNotationValidator.java
+@@ -0,0 +1,69 @@
++package org.finos.calm.extensions;
++
++import io.vertx.core.json.DecodeException;
++import io.vertx.core.json.JsonObject;
++import io.vertx.json.schema.Draft;
++import io.vertx.json.schema.JsonSchema;
++import io.vertx.json.schema.JsonSchemaOptions;
++import io.vertx.json.schema.OutputFormat;
++import io.vertx.json.schema.OutputUnit;
++import io.vertx.json.schema.SchemaRepository;
++
++import java.io.IOException;
++import java.io.InputStream;
++import java.io.UncheckedIOException;
++import java.nio.charset.StandardCharsets;
++
++/**
++ * Checks a diagram-lens notation against the notation schema of hubApi 0. A notation that fails stops start-up.
++ */
++final class LensNotationValidator {
++
++    private static final String SCHEMA_RESOURCE = "extensions/hub-api-0/notation.schema.json";
++    private static final String SCHEMA_ID = "https://calm.finos.org/calm-hub/extensions/hub-api-0/notation.schema.json";
++    private static final JsonSchemaOptions OPTIONS = new JsonSchemaOptions()
++            .setDraft(Draft.DRAFT202012)
++            .setBaseUri("https://calm.finos.org/")
++            .setOutputFormat(OutputFormat.Basic);
++    private static final SchemaRepository REPOSITORY = createRepository();
++
++    private LensNotationValidator() {
++    }
++
++    static void validate(String notation, String source) {
++        JsonObject document;
++        try {
++            document = new JsonObject(notation);
++        } catch (DecodeException | ClassCastException | NullPointerException e) {
++            throw new IllegalStateException("Diagram lens notation " + source + " must be a JSON object");
++        }
++        OutputUnit result = REPOSITORY.validator(SCHEMA_ID).validate(document);
++        if (Boolean.TRUE.equals(result.getValid())) {
++            return;
++        }
++        String reasons = result.getErrors() == null ? "" : result.getErrors().stream()
++                .limit(5)
++                .map(error -> error.getInstanceLocation() + " " + error.getError())
++                .reduce((a, b) -> a + "; " + b)
++                .orElse("");
++        throw new IllegalStateException("Diagram lens notation " + source + " does not match the notation schema: " + reasons);
++    }
++
++    private static SchemaRepository createRepository() {
++        SchemaRepository repository = SchemaRepository.create(OPTIONS);
++        repository.dereference(SCHEMA_ID, JsonSchema.of(new JsonObject(readSchema())));
++        repository.validator(SCHEMA_ID).validate(new JsonObject());
++        return repository;
++    }
++
++    private static String readSchema() {
++        try (InputStream is = LensNotationValidator.class.getClassLoader().getResourceAsStream(SCHEMA_RESOURCE)) {
++            if (is == null) {
++                throw new IllegalStateException("Missing bundled schema " + SCHEMA_RESOURCE);
++            }
++            return new String(is.readAllBytes(), StandardCharsets.UTF_8);
++        } catch (IOException e) {
++            throw new UncheckedIOException(e);
++        }
++    }
++}
+diff --git a/calm-hub/src/main/java/org/finos/calm/resources/ExtensionResource.java b/calm-hub/src/main/java/org/finos/calm/resources/ExtensionResource.java
+index 78a71ba..507037b 100644
+--- a/calm-hub/src/main/java/org/finos/calm/resources/ExtensionResource.java
++++ b/calm-hub/src/main/java/org/finos/calm/resources/ExtensionResource.java
+@@ -1,26 +1,34 @@
+ package org.finos.calm.resources;
+ 
++import com.fasterxml.jackson.databind.ObjectMapper;
++import com.fasterxml.jackson.databind.node.ArrayNode;
++import com.fasterxml.jackson.databind.node.ObjectNode;
+ import io.quarkus.security.Authenticated;
+ import jakarta.inject.Inject;
+ import jakarta.ws.rs.GET;
++import jakarta.ws.rs.NotFoundException;
+ import jakarta.ws.rs.Path;
++import jakarta.ws.rs.PathParam;
+ import jakarta.ws.rs.Produces;
+ import jakarta.ws.rs.core.MediaType;
+ import jakarta.ws.rs.core.Response;
+ import org.eclipse.microprofile.openapi.annotations.Operation;
+ import org.eclipse.microprofile.openapi.annotations.tags.Tag;
+-import org.finos.calm.domain.ValueWrapper;
+ import org.finos.calm.extensions.ExtensionRegistry;
+ 
+ import java.io.IOException;
+ import java.io.InputStream;
+ import java.nio.charset.StandardCharsets;
++import java.util.Set;
+ 
+ @Tag(name = "Extensions", description = "Installed Hub extensions")
+ @Path("/api/calm/extensions")
+ public class ExtensionResource {
+ 
+-    private static final String BLOCKS_SCHEMA = "extensions/hub-api-0/blocks.schema.json";
++    private static final ObjectMapper MAPPER = new ObjectMapper();
++    private static final String SCHEMA_FOLDER = "extensions/hub-api-0/";
++    private static final Set<String> SCHEMAS = Set.of("blocks.schema.json", "extension.schema.json", "notation.schema.json", "lens.schema.json");
++    private static final String CORE_NOTATION = "extensions/notations/core.json";
+ 
+     @Inject
+     ExtensionRegistry registry;
+@@ -30,20 +38,51 @@ public class ExtensionResource {
+     @Authenticated
+     @Operation(summary = "List enabled extensions", description = "Returns the enabled extension manifests, ordered by order then id.")
+     public Response listExtensions() {
+-        return Response.ok(new ValueWrapper<>(registry.manifests())).build();
++        ArrayNode values = MAPPER.createArrayNode();
++        values.addAll(registry.manifests());
++        ObjectNode body = MAPPER.createObjectNode();
++        body.set("values", values);
++        return Response.ok(body.toString()).build();
+     }
+ 
+     @GET
+-    @Path("schema/0/blocks.schema.json")
++    @Path("schema/0/{filename}")
+     @Produces(MediaType.APPLICATION_JSON)
+     @Authenticated
+-    @Operation(summary = "Get the blocks schema for hubApi 0", description = "Returns the JSON Schema that extension block replies must match.")
+-    public Response getBlocksSchema() throws IOException {
+-        try (InputStream schema = Thread.currentThread().getContextClassLoader().getResourceAsStream(BLOCKS_SCHEMA)) {
+-            if (schema == null) {
+-                return Response.status(Response.Status.NOT_FOUND).build();
++    @Operation(summary = "Get a schema for hubApi 0", description = "Returns the JSON Schema of blocks, extension manifests, notations or diagram lenses.")
++    public Response getSchema(@PathParam("filename") String filename) throws IOException {
++        if (!SCHEMAS.contains(filename)) {
++            throw new NotFoundException();
++        }
++        return readResource(SCHEMA_FOLDER + filename);
++    }
++
++    @GET
++    @Path("notations/core")
++    @Produces(MediaType.APPLICATION_JSON)
++    @Authenticated
++    @Operation(summary = "Get the core diagram notation", description = "Returns the core notation that diagram lenses extend.")
++    public Response getCoreNotation() throws IOException {
++        return readResource(CORE_NOTATION);
++    }
++
++    @GET
++    @Path("{extension}/lenses/{lens}/notation")
++    @Produces(MediaType.APPLICATION_JSON)
++    @Authenticated
++    @Operation(summary = "Get the notation of a diagram lens", description = "Returns the notation of an enabled diagram lens.")
++    public Response getLensNotation(@PathParam("extension") String extension, @PathParam("lens") String lens) {
++        return registry.notation(extension, lens)
++                .map(notation -> Response.ok(notation).build())
++                .orElseThrow(NotFoundException::new);
++    }
++
++    private static Response readResource(String resource) throws IOException {
++        try (InputStream stream = Thread.currentThread().getContextClassLoader().getResourceAsStream(resource)) {
++            if (stream == null) {
++                throw new NotFoundException();
+             }
+-            return Response.ok(new String(schema.readAllBytes(), StandardCharsets.UTF_8)).build();
++            return Response.ok(new String(stream.readAllBytes(), StandardCharsets.UTF_8)).build();
+         }
+     }
+ }
+diff --git a/calm-hub/src/main/resources/extensions/hub-api-0/extension.schema.json b/calm-hub/src/main/resources/extensions/hub-api-0/extension.schema.json
+new file mode 100644
+index 0000000..32080b1
+--- /dev/null
++++ b/calm-hub/src/main/resources/extensions/hub-api-0/extension.schema.json
+@@ -0,0 +1,441 @@
++{
++  "$schema": "https://json-schema.org/draft/2020-12/schema",
++  "$id": "https://calm.finos.org/calm-hub/extensions/hub-api-0/extension.schema.json",
++  "type": "object",
++  "properties": {
++    "id": {
++      "type": "string",
++      "pattern": "^[a-z][a-z0-9-]*$"
++    },
++    "version": {
++      "type": "string",
++      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"
++    },
++    "hubApi": {
++      "type": "integer",
++      "const": 0
++    },
++    "name": {
++      "type": "string",
++      "minLength": 1
++    },
++    "description": {
++      "type": "string",
++      "minLength": 1
++    },
++    "provider": {
++      "type": "string",
++      "minLength": 1
++    },
++    "routes": {
++      "type": "array",
++      "items": {
++        "$ref": "#/$defs/route"
++      }
++    },
++    "commands": {
++      "type": "object",
++      "patternProperties": {
++        "^[a-z][a-z0-9-]*$": {
++          "$ref": "#/$defs/command"
++        }
++      },
++      "additionalProperties": false
++    },
++    "contributes": {
++      "type": "object",
++      "properties": {
++        "screen": {
++          "type": "array",
++          "items": {
++            "$ref": "#/$defs/routeContribution"
++          }
++        },
++        "designer-tab": {
++          "type": "array",
++          "items": {
++            "$ref": "#/$defs/routeContribution"
++          }
++        },
++        "landing-card": {
++          "type": "array",
++          "items": {
++            "$ref": "#/$defs/routeContribution"
++          }
++        },
++        "detail-panel": {
++          "type": "array",
++          "items": {
++            "$ref": "#/$defs/routeContribution"
++          }
++        },
++        "action": {
++          "type": "array",
++          "items": {
++            "$ref": "#/$defs/routeContribution"
++          }
++        },
++        "search-provider": {
++          "type": "array",
++          "items": {
++            "$ref": "#/$defs/routeContribution"
++          }
++        },
++        "chat": {
++          "type": "array",
++          "items": {
++            "$ref": "#/$defs/routeContribution"
++          }
++        },
++        "decorator-views": {
++          "type": "array",
++          "items": {
++            "$ref": "#/$defs/decoratorView"
++          }
++        },
++        "diagram-lens": {
++          "type": "array",
++          "items": {
++            "$ref": "#/$defs/diagramLens"
++          }
++        }
++      },
++      "required": [],
++      "additionalProperties": false
++    }
++  },
++  "required": [
++    "id",
++    "version",
++    "hubApi",
++    "name"
++  ],
++  "additionalProperties": false,
++  "$defs": {
++    "route": {
++      "type": "object",
++      "properties": {
++        "id": {
++          "type": "string",
++          "pattern": "^[a-z][a-z0-9-]*$"
++        },
++        "method": {
++          "enum": [
++            "GET",
++            "POST",
++            "PUT",
++            "PATCH",
++            "DELETE"
++          ]
++        },
++        "path": {
++          "description": "The route path. A {name} segment takes one value, which must not contain a slash, because CALM Hub refuses %2F. For a CALM Hub resource, use {resourceType}/{resourceId}. Use {resource} (type/id) only in a query or a body.",
++          "type": "string",
++          "pattern": "^/(?:[A-Za-z0-9._~-]+|\\{[A-Za-z][A-Za-z0-9_-]*\\})(?:/(?:[A-Za-z0-9._~-]+|\\{[A-Za-z][A-Za-z0-9_-]*\\}))*$|^/$"
++        },
++        "scope": {
++          "enum": [
++            "authenticated",
++            "read",
++            "write",
++            "admin",
++            "domain_read",
++            "domain_write",
++            "domain_admin",
++            "global_admin"
++          ]
++        },
++        "readOnly": {
++          "type": "boolean",
++          "default": false
++        },
++        "hubData": {
++          "description": "The data that CALM Hub reads, with the scope of the caller, and sends as the body of a POST route: document (the resource version in the path, which needs a version query parameter), detailed-architectures (the detailed architectures that its nodes link to, in the same namespace), or the name of a convention type (the namespace default, with each CALM Hub convention that it extends). The route must be a readOnly POST with the read scope and {namespace}/{resourceType}/{resourceId} in its path. The service then needs no account and no route back to CALM Hub.",
++          "type": "array",
++          "items": {
++            "enum": [
++              "document",
++              "detailed-architectures",
++              "c4-mapping"
++            ]
++          },
++          "minItems": 1,
++          "uniqueItems": true
++        }
++      },
++      "required": [
++        "id",
++        "method",
++        "path",
++        "scope"
++      ],
++      "additionalProperties": false
++    },
++    "command": {
++      "type": "object",
++      "properties": {
++        "route": {
++          "type": "string",
++          "pattern": "^[a-z][a-z0-9-]*$"
++        },
++        "description": {
++          "type": "string",
++          "minLength": 1
++        },
++        "input": {
++          "type": "object",
++          "properties": {
++            "type": {
++              "const": "object"
++            }
++          },
++          "required": [
++            "type"
++          ]
++        },
++        "output": {
++          "type": "object"
++        },
++        "destructive": {
++          "type": "boolean"
++        },
++        "idempotent": {
++          "type": "boolean"
++        }
++      },
++      "required": [
++        "route",
++        "description",
++        "input"
++      ],
++      "additionalProperties": false
++    },
++    "routeContribution": {
++      "type": "object",
++      "properties": {
++        "id": {
++          "type": "string",
++          "pattern": "^[a-z][a-z0-9-]*$"
++        },
++        "title": {
++          "type": "string",
++          "minLength": 1
++        },
++        "route": {
++          "type": "string",
++          "pattern": "^[a-z][a-z0-9-]*$"
++        }
++      },
++      "required": [
++        "id",
++        "title",
++        "route"
++      ],
++      "additionalProperties": false
++    },
++    "match": {
++      "type": "object",
++      "properties": {
++        "type": {
++          "type": "string",
++          "minLength": 1
++        },
++        "schema": {
++          "type": "string",
++          "format": "uri"
++        }
++      },
++      "required": [],
++      "additionalProperties": false,
++      "oneOf": [
++        {
++          "required": [
++            "type"
++          ]
++        },
++        {
++          "required": [
++            "schema"
++          ]
++        }
++      ]
++    },
++    "overlay": {
++      "type": "object",
++      "properties": {
++        "status": {
++          "type": "string",
++          "pattern": "^(?:/(?:[^~/]|~[01])*)*$"
++        },
++        "map": {
++          "type": "object",
++          "additionalProperties": {
++            "enum": [
++              "ok",
++              "warn",
++              "error",
++              "info"
++            ]
++          }
++        },
++        "default": {
++          "enum": [
++            "ok",
++            "warn",
++            "error",
++            "info"
++          ]
++        },
++        "label": {
++          "type": "string",
++          "pattern": "^(?:/(?:[^~/]|~[01])*)*$"
++        },
++        "hide": {
++          "type": "array",
++          "items": {
++            "type": "string"
++          }
++        },
++        "key": {
++          "type": "string",
++          "pattern": "^(?:/(?:[^~/]|~[01])*)*$"
++        },
++        "time": {
++          "type": "string",
++          "pattern": "^(?:/(?:[^~/]|~[01])*)*$"
++        }
++      },
++      "required": [
++        "status",
++        "map"
++      ],
++      "additionalProperties": false
++    },
++    "decoratorView": {
++      "type": "object",
++      "properties": {
++        "id": {
++          "type": "string",
++          "pattern": "^[a-z][a-z0-9-]*$"
++        },
++        "match": {
++          "$ref": "#/$defs/match"
++        },
++        "label": {
++          "type": "string",
++          "minLength": 1
++        },
++        "overlay": {
++          "$ref": "#/$defs/overlay"
++        }
++      },
++      "required": [
++        "id",
++        "match",
++        "label"
++      ],
++      "additionalProperties": false
++    },
++    "diagramLens": {
++      "type": "object",
++      "properties": {
++        "id": {
++          "type": "string",
++          "pattern": "^[a-z][a-z0-9-]*$"
++        },
++        "title": {
++          "type": "string",
++          "minLength": 1
++        },
++        "description": {
++          "type": "string",
++          "minLength": 1
++        },
++        "route": {
++          "type": "string",
++          "minLength": 1
++        },
++        "appliesTo": {
++          "type": "object",
++          "properties": {
++            "resourceTypes": {
++              "type": "array",
++              "items": {
++                "enum": [
++                  "architectures",
++                  "patterns"
++                ]
++              },
++              "minItems": 1,
++              "uniqueItems": true
++            }
++          },
++          "additionalProperties": false
++        },
++        "params": {
++          "description": "The view parameters that the lens owns. Hub keeps them in the URL, checks them, and sends them to the route.",
++          "type": "object",
++          "propertyNames": {
++            "type": "string",
++            "pattern": "^[a-z][a-zA-Z0-9]{0,31}$"
++          },
++          "additionalProperties": {
++            "$ref": "#/$defs/lensParam"
++          },
++          "maxProperties": 8
++        },
++        "notation": {
++          "description": "A JSON file in the extension folder, next to extension.json, that matches notation.schema.json: the shapes, markers and styles of the lens.",
++          "type": "string",
++          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}\\.json$"
++        }
++      },
++      "required": [
++        "id",
++        "title",
++        "route",
++        "notation"
++      ],
++      "additionalProperties": false
++    },
++    "lensParam": {
++      "type": "object",
++      "properties": {
++        "values": {
++          "type": "array",
++          "items": {
++            "type": "string",
++            "minLength": 1,
++            "maxLength": 64
++          },
++          "minItems": 1,
++          "maxItems": 32,
++          "uniqueItems": true
++        },
++        "pattern": {
++          "type": "string",
++          "minLength": 1,
++          "maxLength": 256
++        },
++        "default": {
++          "type": "string",
++          "minLength": 1,
++          "maxLength": 128
++        }
++      },
++      "oneOf": [
++        {
++          "required": [
++            "values"
++          ]
++        },
++        {
++          "required": [
++            "pattern"
++          ]
++        }
++      ],
++      "additionalProperties": false
++    }
++  }
++}
+diff --git a/calm-hub/src/main/resources/extensions/hub-api-0/lens.schema.json b/calm-hub/src/main/resources/extensions/hub-api-0/lens.schema.json
+new file mode 100644
+index 0000000..b70606a
+--- /dev/null
++++ b/calm-hub/src/main/resources/extensions/hub-api-0/lens.schema.json
+@@ -0,0 +1,204 @@
++{
++  "$schema": "https://json-schema.org/draft/2020-12/schema",
++  "$id": "https://calm.finos.org/calm-hub/extensions/hub-api-0/lens.schema.json",
++  "description": "The reply of a diagram-lens route. Hub lays out the graph and draws it with the notation of the lens.",
++  "type": "object",
++  "properties": {
++    "hubApi": { "const": 0 },
++    "kind": { "const": "graph" },
++    "title": { "type": "string", "maxLength": 200 },
++    "layout": { "$ref": "#/$defs/layout" },
++    "graph": {
++      "type": "object",
++      "properties": {
++        "groups": { "type": "array", "items": { "$ref": "#/$defs/group" }, "maxItems": 200 },
++        "nodes": { "type": "array", "items": { "$ref": "#/$defs/node" }, "maxItems": 500 },
++        "edges": { "type": "array", "items": { "$ref": "#/$defs/edge" }, "maxItems": 2000 }
++      },
++      "required": ["nodes"],
++      "additionalProperties": false
++    },
++    "controls": { "type": "array", "items": { "$ref": "#/$defs/control" }, "maxItems": 8 },
++    "panels": {
++      "type": "array",
++      "items": {
++        "type": "object",
++        "properties": {
++          "title": { "type": "string", "minLength": 1, "maxLength": 100 },
++          "blocks": {
++            "description": "Blocks of blocks.schema.json. The UI checks each with that schema.",
++            "type": "array",
++            "items": { "type": "object" },
++            "maxItems": 20
++          }
++        },
++        "required": ["title", "blocks"],
++        "additionalProperties": false
++      },
++      "maxItems": 4
++    }
++  },
++  "required": ["hubApi", "kind", "graph"],
++  "additionalProperties": false,
++  "$defs": {
++    "id": { "type": "string", "minLength": 1, "maxLength": 128 },
++    "text": { "type": "string", "maxLength": 500 },
++    "tags": {
++      "type": "array",
++      "items": { "type": "string", "minLength": 1, "maxLength": 64 },
++      "maxItems": 16
++    },
++    "calm": {
++      "description": "The CALM unique-ids that the element stands for. A click selects the first on the CALM diagram.",
++      "type": "array",
++      "items": { "type": "string", "minLength": 1, "maxLength": 256 },
++      "maxItems": 32
++    },
++    "badge": {
++      "type": "object",
++      "properties": {
++        "text": { "type": "string", "minLength": 1, "maxLength": 40 },
++        "tone": { "enum": ["neutral", "info", "positive", "warning", "negative"] }
++      },
++      "required": ["text"],
++      "additionalProperties": false
++    },
++    "link": {
++      "description": "Exactly one: view parameters of this lens to set, a Hub page, or an https URL.",
++      "type": "object",
++      "properties": {
++        "params": {
++          "type": "object",
++          "additionalProperties": { "type": "string", "maxLength": 128 },
++          "maxProperties": 8
++        },
++        "hub": {
++          "type": "object",
++          "properties": {
++            "namespace": { "type": "string" },
++            "type": { "enum": ["architectures", "patterns", "flows", "standards", "adrs", "interfaces"] },
++            "id": { "type": "string" },
++            "version": { "type": "string" }
++          },
++          "required": ["namespace", "type", "id"],
++          "additionalProperties": false
++        },
++        "href": { "type": "string", "pattern": "^https://", "maxLength": 2048 }
++      },
++      "oneOf": [{ "required": ["params"] }, { "required": ["hub"] }, { "required": ["href"] }],
++      "additionalProperties": false
++    },
++    "layout": {
++      "type": "object",
++      "properties": {
++        "algorithm": { "enum": ["layered", "tree", "radial", "force", "stress", "rectpacking", "box", "fixed"] },
++        "direction": { "enum": ["down", "right", "up", "left"] },
++        "spacing": { "type": "integer", "minimum": 10, "maximum": 400 }
++      },
++      "required": ["algorithm"],
++      "additionalProperties": false
++    },
++    "position": {
++      "description": "With the fixed layout only.",
++      "type": "object",
++      "properties": {
++        "x": { "type": "number", "minimum": -100000, "maximum": 100000 },
++        "y": { "type": "number", "minimum": -100000, "maximum": 100000 }
++      },
++      "required": ["x", "y"],
++      "additionalProperties": false
++    },
++    "node": {
++      "type": "object",
++      "properties": {
++        "id": { "$ref": "#/$defs/id" },
++        "label": { "type": "string", "minLength": 1, "maxLength": 200 },
++        "metadata": { "$ref": "#/$defs/text" },
++        "description": { "$ref": "#/$defs/text" },
++        "fields": {
++          "description": "Text for the custom slots of the shape, by slot name.",
++          "type": "object",
++          "additionalProperties": { "$ref": "#/$defs/text" },
++          "maxProperties": 8
++        },
++        "sections": {
++          "description": "Rows for the list slots of the shape, by slot name.",
++          "type": "object",
++          "additionalProperties": {
++            "type": "array",
++            "items": { "type": "string", "maxLength": 200 },
++            "maxItems": 50
++          },
++          "maxProperties": 4
++        },
++        "tags": { "$ref": "#/$defs/tags" },
++        "badges": { "type": "array", "items": { "$ref": "#/$defs/badge" }, "maxItems": 4 },
++        "group": { "$ref": "#/$defs/id" },
++        "calm": { "$ref": "#/$defs/calm" },
++        "link": { "$ref": "#/$defs/link" },
++        "tooltip": { "$ref": "#/$defs/text" },
++        "position": { "$ref": "#/$defs/position" }
++      },
++      "required": ["id", "label"],
++      "additionalProperties": false
++    },
++    "group": {
++      "type": "object",
++      "properties": {
++        "id": { "$ref": "#/$defs/id" },
++        "label": { "type": "string", "maxLength": 200 },
++        "parent": { "$ref": "#/$defs/id" },
++        "tags": { "$ref": "#/$defs/tags" },
++        "calm": { "$ref": "#/$defs/calm" },
++        "layout": { "$ref": "#/$defs/layout" },
++        "position": { "$ref": "#/$defs/position" }
++      },
++      "required": ["id"],
++      "additionalProperties": false
++    },
++    "edge": {
++      "type": "object",
++      "properties": {
++        "id": { "$ref": "#/$defs/id" },
++        "source": { "$ref": "#/$defs/id" },
++        "target": { "$ref": "#/$defs/id" },
++        "sourcePort": { "type": "string", "maxLength": 64 },
++        "targetPort": { "type": "string", "maxLength": 64 },
++        "label": { "$ref": "#/$defs/text" },
++        "technology": { "type": "string", "maxLength": 200 },
++        "startLabel": { "type": "string", "maxLength": 40 },
++        "endLabel": { "type": "string", "maxLength": 40 },
++        "tags": { "$ref": "#/$defs/tags" },
++        "calm": { "$ref": "#/$defs/calm" },
++        "tooltip": { "$ref": "#/$defs/text" }
++      },
++      "required": ["id", "source", "target"],
++      "additionalProperties": false
++    },
++    "control": {
++      "type": "object",
++      "properties": {
++        "type": { "enum": ["segmented", "select", "breadcrumb"] },
++        "param": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9]{0,31}$" },
++        "label": { "type": "string", "maxLength": 64 },
++        "value": { "type": "string", "minLength": 1, "maxLength": 128 },
++        "items": {
++          "type": "array",
++          "items": {
++            "type": "object",
++            "properties": {
++              "value": { "type": "string", "minLength": 1, "maxLength": 128 },
++              "label": { "type": "string", "minLength": 1, "maxLength": 100 }
++            },
++            "required": ["value", "label"],
++            "additionalProperties": false
++          },
++          "minItems": 1,
++          "maxItems": 200
++        }
++      },
++      "required": ["type", "param", "items"],
++      "additionalProperties": false
++    }
++  }
++}
+diff --git a/calm-hub/src/main/resources/extensions/hub-api-0/notation.schema.json b/calm-hub/src/main/resources/extensions/hub-api-0/notation.schema.json
+new file mode 100644
+index 0000000..a44c4db
+--- /dev/null
++++ b/calm-hub/src/main/resources/extensions/hub-api-0/notation.schema.json
+@@ -0,0 +1,727 @@
++{
++  "$schema": "https://json-schema.org/draft/2020-12/schema",
++  "$id": "https://calm.finos.org/calm-hub/extensions/hub-api-0/notation.schema.json",
++  "description": "The notation of a diagram lens: its shapes, edge markers and styles. Hub draws the shapes from this data; no extension markup or code reaches the browser.",
++  "type": "object",
++  "properties": {
++    "shapes": {
++      "type": "object",
++      "propertyNames": {
++        "$ref": "#/$defs/name"
++      },
++      "additionalProperties": {
++        "$ref": "#/$defs/shape"
++      },
++      "maxProperties": 128
++    },
++    "markers": {
++      "type": "object",
++      "propertyNames": {
++        "$ref": "#/$defs/name"
++      },
++      "additionalProperties": {
++        "$ref": "#/$defs/marker"
++      },
++      "maxProperties": 64
++    },
++    "styles": {
++      "type": "object",
++      "properties": {
++        "elements": {
++          "type": "array",
++          "items": {
++            "$ref": "#/$defs/elementStyle"
++          },
++          "maxItems": 256
++        },
++        "relationships": {
++          "type": "array",
++          "items": {
++            "$ref": "#/$defs/relationshipStyle"
++          },
++          "maxItems": 256
++        },
++        "groups": {
++          "type": "array",
++          "items": {
++            "$ref": "#/$defs/groupStyle"
++          },
++          "maxItems": 256
++        }
++      },
++      "additionalProperties": false
++    }
++  },
++  "additionalProperties": false,
++  "$defs": {
++    "name": {
++      "type": "string",
++      "pattern": "^[A-Za-z][A-Za-z0-9-]{0,63}$"
++    },
++    "reference": {
++      "description": "A shape or marker of this notation, or of Hub's core notation. core/<name> names a core one when the notation has its own with that name.",
++      "type": "string",
++      "pattern": "^(core/)?[A-Za-z][A-Za-z0-9-]{0,63}$"
++    },
++    "tag": {
++      "type": "string",
++      "minLength": 1,
++      "maxLength": 64
++    },
++    "hex": {
++      "type": "string",
++      "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$"
++    },
++    "paint": {
++      "description": "A colour of the element style, none, or a fixed hex colour.",
++      "anyOf": [
++        {
++          "enum": [
++            "background",
++            "stroke",
++            "color",
++            "accent",
++            "none"
++          ]
++        },
++        {
++          "$ref": "#/$defs/hex"
++        }
++      ]
++    },
++    "coordinate": {
++      "type": "number",
++      "minimum": -1000,
++      "maximum": 1000
++    },
++    "length": {
++      "type": "number",
++      "minimum": 0,
++      "maximum": 1000
++    },
++    "viewBox": {
++      "description": "[minX, minY, width, height].",
++      "type": "array",
++      "prefixItems": [
++        {
++          "$ref": "#/$defs/coordinate"
++        },
++        {
++          "$ref": "#/$defs/coordinate"
++        },
++        {
++          "type": "number",
++          "exclusiveMinimum": 0,
++          "maximum": 1000
++        },
++        {
++          "type": "number",
++          "exclusiveMinimum": 0,
++          "maximum": 1000
++        }
++      ],
++      "minItems": 4,
++      "maxItems": 4
++    },
++    "points": {
++      "type": "array",
++      "items": {
++        "type": "array",
++        "prefixItems": [
++          {
++            "$ref": "#/$defs/coordinate"
++          },
++          {
++            "$ref": "#/$defs/coordinate"
++          }
++        ],
++        "minItems": 2,
++        "maxItems": 2
++      },
++      "minItems": 2,
++      "maxItems": 64
++    },
++    "part": {
++      "description": "One SVG element of a shape. Exactly one geometry: path, rect, circle, ellipse, line, polyline or polygon.",
++      "type": "object",
++      "properties": {
++        "path": {
++          "type": "string",
++          "minLength": 1,
++          "maxLength": 4096
++        },
++        "rect": {
++          "type": "object",
++          "properties": {
++            "x": {
++              "$ref": "#/$defs/coordinate"
++            },
++            "y": {
++              "$ref": "#/$defs/coordinate"
++            },
++            "width": {
++              "$ref": "#/$defs/length"
++            },
++            "height": {
++              "$ref": "#/$defs/length"
++            },
++            "rx": {
++              "$ref": "#/$defs/length"
++            },
++            "ry": {
++              "$ref": "#/$defs/length"
++            }
++          },
++          "required": [
++            "x",
++            "y",
++            "width",
++            "height"
++          ],
++          "additionalProperties": false
++        },
++        "circle": {
++          "type": "object",
++          "properties": {
++            "cx": {
++              "$ref": "#/$defs/coordinate"
++            },
++            "cy": {
++              "$ref": "#/$defs/coordinate"
++            },
++            "r": {
++              "$ref": "#/$defs/length"
++            }
++          },
++          "required": [
++            "cx",
++            "cy",
++            "r"
++          ],
++          "additionalProperties": false
++        },
++        "ellipse": {
++          "type": "object",
++          "properties": {
++            "cx": {
++              "$ref": "#/$defs/coordinate"
++            },
++            "cy": {
++              "$ref": "#/$defs/coordinate"
++            },
++            "rx": {
++              "$ref": "#/$defs/length"
++            },
++            "ry": {
++              "$ref": "#/$defs/length"
++            }
++          },
++          "required": [
++            "cx",
++            "cy",
++            "rx",
++            "ry"
++          ],
++          "additionalProperties": false
++        },
++        "line": {
++          "type": "object",
++          "properties": {
++            "x1": {
++              "$ref": "#/$defs/coordinate"
++            },
++            "y1": {
++              "$ref": "#/$defs/coordinate"
++            },
++            "x2": {
++              "$ref": "#/$defs/coordinate"
++            },
++            "y2": {
++              "$ref": "#/$defs/coordinate"
++            }
++          },
++          "required": [
++            "x1",
++            "y1",
++            "x2",
++            "y2"
++          ],
++          "additionalProperties": false
++        },
++        "polyline": {
++          "$ref": "#/$defs/points"
++        },
++        "polygon": {
++          "$ref": "#/$defs/points"
++        },
++        "fill": {
++          "$ref": "#/$defs/paint"
++        },
++        "stroke": {
++          "$ref": "#/$defs/paint"
++        },
++        "strokeWidth": {
++          "description": "In shape units. Absent: the strokeWidth of the element style.",
++          "type": "number",
++          "minimum": 0,
++          "maximum": 20
++        },
++        "dash": {
++          "description": "Absent: the border of the element style. solid keeps a part solid, such as a glyph.",
++          "enum": [
++            "solid",
++            "dashed",
++            "dotted"
++          ]
++        },
++        "opacity": {
++          "type": "number",
++          "minimum": 0,
++          "maximum": 1
++        },
++        "pin": {
++          "description": "Keeps the part at its size, at this corner or edge, when the shape resizes.",
++          "enum": [
++            "top-left",
++            "top",
++            "top-right",
++            "left",
++            "center",
++            "right",
++            "bottom-left",
++            "bottom",
++            "bottom-right"
++          ]
++        }
++      },
++      "oneOf": [
++        {
++          "required": [
++            "path"
++          ]
++        },
++        {
++          "required": [
++            "rect"
++          ]
++        },
++        {
++          "required": [
++            "circle"
++          ]
++        },
++        {
++          "required": [
++            "ellipse"
++          ]
++        },
++        {
++          "required": [
++            "line"
++          ]
++        },
++        {
++          "required": [
++            "polyline"
++          ]
++        },
++        {
++          "required": [
++            "polygon"
++          ]
++        }
++      ],
++      "additionalProperties": false
++    },
++    "slot": {
++      "description": "A box in shape coordinates where Hub sets text. A list slot shows the rows of a node's sections.",
++      "type": "object",
++      "properties": {
++        "x": {
++          "$ref": "#/$defs/coordinate"
++        },
++        "y": {
++          "$ref": "#/$defs/coordinate"
++        },
++        "width": {
++          "type": "number",
++          "exclusiveMinimum": 0,
++          "maximum": 1000
++        },
++        "height": {
++          "type": "number",
++          "exclusiveMinimum": 0,
++          "maximum": 1000
++        },
++        "kind": {
++          "enum": [
++            "text",
++            "list"
++          ]
++        },
++        "align": {
++          "enum": [
++            "start",
++            "center",
++            "end"
++          ]
++        },
++        "valign": {
++          "enum": [
++            "top",
++            "middle",
++            "bottom"
++          ]
++        },
++        "weight": {
++          "enum": [
++            "normal",
++            "bold"
++          ]
++        },
++        "size": {
++          "enum": [
++            "small",
++            "normal",
++            "large"
++          ]
++        },
++        "grow": {
++          "description": "The slot takes the height that its text needs, and the shape grows with it. At most one slot in a shape.",
++          "type": "boolean"
++        }
++      },
++      "required": [
++        "x",
++        "y",
++        "width",
++        "height"
++      ],
++      "additionalProperties": false
++    },
++    "port": {
++      "type": "object",
++      "properties": {
++        "id": {
++          "$ref": "#/$defs/name"
++        },
++        "side": {
++          "enum": [
++            "top",
++            "right",
++            "bottom",
++            "left"
++          ]
++        },
++        "offset": {
++          "description": "0 to 1 along the side.",
++          "type": "number",
++          "minimum": 0,
++          "maximum": 1
++        }
++      },
++      "required": [
++        "id",
++        "side"
++      ],
++      "additionalProperties": false
++    },
++    "shape": {
++      "type": "object",
++      "properties": {
++        "viewBox": {
++          "$ref": "#/$defs/viewBox"
++        },
++        "resize": {
++          "type": "object",
++          "properties": {
++            "mode": {
++              "enum": [
++                "stretch",
++                "aspect",
++                "nine-slice"
++              ]
++            },
++            "insets": {
++              "description": "nine-slice only: [top, right, bottom, left] in shape units. The corners keep their size.",
++              "type": "array",
++              "items": {
++                "$ref": "#/$defs/length"
++              },
++              "minItems": 4,
++              "maxItems": 4
++            }
++          },
++          "required": [
++            "mode"
++          ],
++          "additionalProperties": false
++        },
++        "minSize": {
++          "description": "[width, height] in pixels.",
++          "type": "array",
++          "items": {
++            "type": "number",
++            "minimum": 8,
++            "maximum": 1000
++          },
++          "minItems": 2,
++          "maxItems": 2
++        },
++        "parts": {
++          "type": "array",
++          "items": {
++            "$ref": "#/$defs/part"
++          },
++          "minItems": 1,
++          "maxItems": 32
++        },
++        "slots": {
++          "type": "object",
++          "propertyNames": {
++            "$ref": "#/$defs/name"
++          },
++          "additionalProperties": {
++            "$ref": "#/$defs/slot"
++          },
++          "maxProperties": 8
++        },
++        "ports": {
++          "description": "outline: an edge joins the outline anywhere. Or named points.",
++          "anyOf": [
++            {
++              "const": "outline"
++            },
++            {
++              "type": "array",
++              "items": {
++                "$ref": "#/$defs/port"
++              },
++              "minItems": 1,
++              "maxItems": 16
++            }
++          ]
++        }
++      },
++      "required": [
++        "viewBox",
++        "parts"
++      ],
++      "additionalProperties": false
++    },
++    "marker": {
++      "description": "An edge end, drawn pointing right. Its tip is at the right middle of the viewBox.",
++      "type": "object",
++      "properties": {
++        "viewBox": {
++          "$ref": "#/$defs/viewBox"
++        },
++        "parts": {
++          "type": "array",
++          "items": {
++            "$ref": "#/$defs/part"
++          },
++          "minItems": 1,
++          "maxItems": 8
++        }
++      },
++      "required": [
++        "viewBox",
++        "parts"
++      ],
++      "additionalProperties": false
++    },
++    "border": {
++      "enum": [
++        "solid",
++        "dashed",
++        "dotted"
++      ]
++    },
++    "darkColours": {
++      "type": "object",
++      "properties": {
++        "background": {
++          "$ref": "#/$defs/hex"
++        },
++        "color": {
++          "$ref": "#/$defs/hex"
++        },
++        "stroke": {
++          "$ref": "#/$defs/hex"
++        },
++        "accent": {
++          "$ref": "#/$defs/hex"
++        }
++      },
++      "additionalProperties": false
++    },
++    "elementStyle": {
++      "type": "object",
++      "properties": {
++        "tag": {
++          "$ref": "#/$defs/tag"
++        },
++        "shape": {
++          "$ref": "#/$defs/reference"
++        },
++        "background": {
++          "$ref": "#/$defs/hex"
++        },
++        "color": {
++          "$ref": "#/$defs/hex"
++        },
++        "stroke": {
++          "$ref": "#/$defs/hex"
++        },
++        "accent": {
++          "$ref": "#/$defs/hex"
++        },
++        "strokeWidth": {
++          "type": "integer",
++          "minimum": 1,
++          "maximum": 10
++        },
++        "border": {
++          "$ref": "#/$defs/border"
++        },
++        "opacity": {
++          "type": "integer",
++          "minimum": 0,
++          "maximum": 100
++        },
++        "icon": {
++          "$ref": "#/$defs/icon"
++        },
++        "metadata": {
++          "type": "boolean"
++        },
++        "description": {
++          "type": "boolean"
++        },
++        "label": {
++          "description": "The name of the tag in the diagram key.",
++          "type": "string",
++          "minLength": 1,
++          "maxLength": 64
++        },
++        "dark": {
++          "$ref": "#/$defs/darkColours"
++        }
++      },
++      "required": [
++        "tag"
++      ],
++      "additionalProperties": false
++    },
++    "groupStyle": {
++      "type": "object",
++      "properties": {
++        "tag": {
++          "$ref": "#/$defs/tag"
++        },
++        "shape": {
++          "$ref": "#/$defs/reference"
++        },
++        "background": {
++          "$ref": "#/$defs/hex"
++        },
++        "color": {
++          "$ref": "#/$defs/hex"
++        },
++        "stroke": {
++          "$ref": "#/$defs/hex"
++        },
++        "strokeWidth": {
++          "type": "integer",
++          "minimum": 1,
++          "maximum": 10
++        },
++        "border": {
++          "$ref": "#/$defs/border"
++        },
++        "opacity": {
++          "type": "integer",
++          "minimum": 0,
++          "maximum": 100
++        },
++        "icon": {
++          "$ref": "#/$defs/icon"
++        },
++        "label": {
++          "type": "string",
++          "minLength": 1,
++          "maxLength": 64
++        },
++        "dark": {
++          "$ref": "#/$defs/darkColours"
++        }
++      },
++      "required": [
++        "tag"
++      ],
++      "additionalProperties": false
++    },
++    "relationshipStyle": {
++      "type": "object",
++      "properties": {
++        "tag": {
++          "$ref": "#/$defs/tag"
++        },
++        "color": {
++          "$ref": "#/$defs/hex"
++        },
++        "thickness": {
++          "type": "integer",
++          "minimum": 1,
++          "maximum": 10
++        },
++        "style": {
++          "$ref": "#/$defs/border"
++        },
++        "routing": {
++          "enum": [
++            "direct",
++            "curved",
++            "orthogonal"
++          ]
++        },
++        "opacity": {
++          "type": "integer",
++          "minimum": 0,
++          "maximum": 100
++        },
++        "start": {
++          "$ref": "#/$defs/reference"
++        },
++        "end": {
++          "$ref": "#/$defs/reference"
++        },
++        "label": {
++          "type": "string",
++          "minLength": 1,
++          "maxLength": 64
++        },
++        "dark": {
++          "type": "object",
++          "properties": {
++            "color": {
++              "$ref": "#/$defs/hex"
++            }
++          },
++          "additionalProperties": false
++        }
++      },
++      "required": [
++        "tag"
++      ],
++      "additionalProperties": false
++    },
++    "icon": {
++      "description": "A base64 data URI of a PNG, JPEG or SVG image, up to 32 KB. Hub shows it with an img element, so an SVG script does not run. A remote URL is not allowed, so the browser fetches nothing from the author.",
++      "type": "string",
++      "maxLength": 43700,
++      "pattern": "^data:image/(png|jpeg|svg\\+xml);base64,[A-Za-z0-9+/]+={0,2}$"
++    }
++  }
++}
+diff --git a/calm-hub/src/main/resources/extensions/notations/core.json b/calm-hub/src/main/resources/extensions/notations/core.json
+new file mode 100644
+index 0000000..f4b6d6b
+--- /dev/null
++++ b/calm-hub/src/main/resources/extensions/notations/core.json
+@@ -0,0 +1,246 @@
++{
++  "shapes": {
++    "Box": {
++      "viewBox": [
++        0,
++        0,
++        200,
++        120
++      ],
++      "resize": {
++        "mode": "stretch"
++      },
++      "parts": [
++        {
++          "rect": {
++            "x": 0,
++            "y": 0,
++            "width": 200,
++            "height": 120
++          },
++          "fill": "background",
++          "stroke": "stroke"
++        }
++      ],
++      "slots": {
++        "label": {
++          "x": 10,
++          "y": 12,
++          "width": 180,
++          "height": 22,
++          "align": "center",
++          "weight": "bold"
++        },
++        "metadata": {
++          "x": 10,
++          "y": 34,
++          "width": 180,
++          "height": 16,
++          "align": "center",
++          "size": "small"
++        },
++        "description": {
++          "x": 10,
++          "y": 54,
++          "width": 180,
++          "height": 40,
++          "align": "center",
++          "size": "small",
++          "grow": true
++        }
++      }
++    }
++  },
++  "markers": {
++    "arrow": {
++      "viewBox": [
++        0,
++        0,
++        12,
++        12
++      ],
++      "parts": [
++        {
++          "polygon": [
++            [
++              0,
++              0
++            ],
++            [
++              12,
++              6
++            ],
++            [
++              0,
++              12
++            ]
++          ],
++          "fill": "stroke",
++          "stroke": "none"
++        }
++      ]
++    },
++    "open-arrow": {
++      "viewBox": [
++        0,
++        0,
++        12,
++        12
++      ],
++      "parts": [
++        {
++          "polyline": [
++            [
++              0,
++              0
++            ],
++            [
++              12,
++              6
++            ],
++            [
++              0,
++              12
++            ]
++          ],
++          "fill": "none",
++          "stroke": "stroke",
++          "dash": "solid"
++        }
++      ]
++    },
++    "hollow-triangle": {
++      "viewBox": [
++        0,
++        0,
++        14,
++        14
++      ],
++      "parts": [
++        {
++          "polygon": [
++            [
++              0,
++              0
++            ],
++            [
++              14,
++              7
++            ],
++            [
++              0,
++              14
++            ]
++          ],
++          "fill": "none",
++          "stroke": "stroke",
++          "dash": "solid"
++        }
++      ]
++    },
++    "diamond": {
++      "viewBox": [
++        0,
++        0,
++        16,
++        10
++      ],
++      "parts": [
++        {
++          "polygon": [
++            [
++              0,
++              5
++            ],
++            [
++              8,
++              0
++            ],
++            [
++              16,
++              5
++            ],
++            [
++              8,
++              10
++            ]
++          ],
++          "fill": "stroke",
++          "stroke": "none"
++        }
++      ]
++    },
++    "hollow-diamond": {
++      "viewBox": [
++        0,
++        0,
++        16,
++        10
++      ],
++      "parts": [
++        {
++          "polygon": [
++            [
++              0,
++              5
++            ],
++            [
++              8,
++              0
++            ],
++            [
++              16,
++              5
++            ],
++            [
++              8,
++              10
++            ]
++          ],
++          "fill": "none",
++          "stroke": "stroke",
++          "dash": "solid"
++        }
++      ]
++    },
++    "dot": {
++      "viewBox": [
++        0,
++        0,
++        10,
++        10
++      ],
++      "parts": [
++        {
++          "circle": {
++            "cx": 5,
++            "cy": 5,
++            "r": 5
++          },
++          "fill": "stroke",
++          "stroke": "none"
++        }
++      ]
++    },
++    "hollow-dot": {
++      "viewBox": [
++        0,
++        0,
++        10,
++        10
++      ],
++      "parts": [
++        {
++          "circle": {
++            "cx": 5,
++            "cy": 5,
++            "r": 4
++          },
++          "fill": "none",
++          "stroke": "stroke",
++          "dash": "solid"
++        }
++      ]
++    }
++  }
++}
+diff --git a/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionManifestValidatorShould.java b/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionManifestValidatorShould.java
+index 99199cd..8dcd922 100644
+--- a/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionManifestValidatorShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionManifestValidatorShould.java
+@@ -120,6 +120,61 @@ class TestExtensionManifestValidatorShould {
+         assertRejected(withView, "queue", "overlay status must be a JSON pointer");
+     }
+ 
++    private static final String CATALOGUE = """
++            {
++              "id": "lenses", "version": "1.0.0", "hubApi": 0, "name": "Lenses",
++              "routes": [
++                {"id": "lens", "method": "POST", "path": "/lens/{namespace}/{resourceType}/{resourceId}", "scope": "read", "readOnly": true,
++                 "hubData": ["document", "detailed-architectures", "c4-mapping"]}
++              ],
++              "contributes": {
++                "diagram-lens": [{"id": "c4", "title": "C4", "route": "lens", "appliesTo": {"resourceTypes": ["architectures"]}, "notation": "notation.json"}]
++              }
++            }
++            """;
++
++    @Test
++    void accept_a_diagram_lens_whose_route_reads_hub_data() {
++        assertDoesNotThrow(() -> ExtensionManifestValidator.validate(read(CATALOGUE), "lenses", "lenses/extension.json"));
++    }
++
++    @Test
++    void reject_a_diagram_lens_with_a_reserved_id() {
++        assertRejected(CATALOGUE.replace("\"id\": \"c4\"", "\"id\": \"json\""), "lenses", "is reserved");
++    }
++
++    @Test
++    void reject_a_diagram_lens_whose_notation_is_not_a_plain_json_file_name() {
++        assertRejected(CATALOGUE.replace("\"notation.json\"", "\"../notation.json\""), "lenses", "invalid notation file");
++    }
++
++    @Test
++    void reject_a_diagram_lens_that_references_an_unknown_route() {
++        assertRejected(CATALOGUE.replace("\"route\": \"lens\"", "\"route\": \"missing\""), "lenses", "unknown route 'missing'");
++    }
++
++    @Test
++    void reject_hub_data_on_a_route_that_is_not_a_read_only_post() {
++        assertRejected(CATALOGUE.replace("\"method\": \"POST\"", "\"method\": \"GET\""), "lenses", "must be a readOnly POST");
++    }
++
++    @Test
++    void reject_hub_data_without_the_resource_path_parameters() {
++        assertRejected(CATALOGUE.replace("/lens/{namespace}/{resourceType}/{resourceId}", "/lens/{namespace}"), "lenses",
++                "needs {namespace}, {resourceType} and {resourceId}");
++    }
++
++    @Test
++    void reject_an_unknown_hub_data_kind() {
++        assertRejected(CATALOGUE.replace("[\"document\", ", "[\"secrets\", "), "lenses", "unsupported hubData");
++    }
++
++    @Test
++    void reject_detailed_architectures_hub_data_without_document() {
++        assertRejected(CATALOGUE.replace("[\"document\", \"detailed-architectures\", \"c4-mapping\"]", "[\"detailed-architectures\"]"),
++                "lenses", "also needs document");
++    }
++
+     private static void assertRejected(String json, String folder, String fragment) {
+         IllegalStateException error = assertThrows(IllegalStateException.class,
+                 () -> ExtensionManifestValidator.validate(read(json), folder, folder + "/extension.json"));
+diff --git a/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionRegistryShould.java b/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionRegistryShould.java
+index be1d91a..703d967 100644
+--- a/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionRegistryShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionRegistryShould.java
+@@ -7,6 +7,8 @@ import org.junit.jupiter.api.Test;
+ import org.junit.jupiter.api.io.TempDir;
+ 
+ import java.io.IOException;
++import java.io.InputStream;
++import java.nio.charset.StandardCharsets;
+ import java.nio.file.Files;
+ import java.nio.file.Path;
+ import java.util.HashMap;
+@@ -141,6 +143,57 @@ class TestExtensionRegistryShould {
+         assertEquals(Optional.empty(), ExtensionRegistry.setting(config, "calm.extensions.queue.backend-url"));
+     }
+ 
++    private static final String LENS = """
++            {"id": "%s", "version": "1.0.0", "hubApi": 0, "name": "%s",
++             "routes": [{"id": "lens", "method": "POST", "path": "/lens/{namespace}/{resourceType}/{resourceId}",
++                         "scope": "read", "readOnly": true, "hubData": ["document"]}],
++             "contributes": {"diagram-lens": [{"id": "%s", "title": "Lens", "route": "lens", "notation": "notation.json"}]}}
++            """;
++
++    @Test
++    void install_a_diagram_lens_with_its_notation_from_the_extension_folder() throws IOException {
++        write("c4", LENS.formatted("c4", "C4", "c4"));
++        Files.writeString(root.resolve("c4").resolve("notation.json"), coreNotation());
++
++        List<ExtensionRegistry.Installed> installed = ExtensionRegistry.install(root,
++                key -> Optional.ofNullable(Map.of("calm.extensions.c4.backend-url", "https://c4.example.com").get(key)), true, false);
++
++        assertEquals(coreNotation(), installed.get(0).notations().get("c4"));
++    }
++
++    @Test
++    void refuse_a_diagram_lens_whose_notation_file_is_missing() throws IOException {
++        write("c4", LENS.formatted("c4", "C4", "c4"));
++        assertRefused(Map.of("calm.extensions.c4.backend-url", "https://c4.example.com"), true, false, "has no notation file");
++    }
++
++    @Test
++    void refuse_a_diagram_lens_whose_notation_is_not_a_json_object() throws IOException {
++        write("c4", LENS.formatted("c4", "C4", "c4"));
++        Files.writeString(root.resolve("c4").resolve("notation.json"), "[]");
++        assertRefused(Map.of("calm.extensions.c4.backend-url", "https://c4.example.com"), true, false, "must be a JSON object");
++    }
++
++    @Test
++    void refuse_two_enabled_extensions_that_contribute_the_same_diagram_lens_id() throws IOException {
++        write("c4", LENS.formatted("c4", "C4", "c4"));
++        write("c4-copy", LENS.formatted("c4-copy", "Copy", "c4"));
++        Files.writeString(root.resolve("c4").resolve("notation.json"), coreNotation());
++        Files.writeString(root.resolve("c4-copy").resolve("notation.json"), coreNotation());
++        Map<String, String> settings = Map.of(
++                "calm.extensions.c4.backend-url", "https://c4.example.com",
++                "calm.extensions.c4-copy.backend-url", "https://copy.example.com");
++        IllegalStateException error = assertThrows(IllegalStateException.class,
++                () -> ExtensionRegistry.install(root, key -> Optional.ofNullable(settings.get(key)), true, false));
++        assertTrue(error.getMessage().contains("Duplicate diagram lens id 'c4'"));
++    }
++
++    private static String coreNotation() throws IOException {
++        try (InputStream notation = TestExtensionRegistryShould.class.getClassLoader().getResourceAsStream("extensions/notations/core.json")) {
++            return new String(notation.readAllBytes(), StandardCharsets.UTF_8);
++        }
++    }
++
+     private void write(String folder, String manifest) throws IOException {
+         Path dir = Files.createDirectories(root.resolve(folder));
+         Files.writeString(dir.resolve("extension.json"), manifest);

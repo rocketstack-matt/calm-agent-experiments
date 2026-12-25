@@ -1,0 +1,19 @@
+# Wave one: does adding CALM help a single large delivery?
+
+Compare one fresh coding assignment per cell, Haiku 5.5, Sonnet 5.6 and GPT-6.1 Sol, paired within model. No indexed prose, external architect, hidden-test feedback, repair round or downstream wave. Each agent may test and correct its own submission before handover. Use the normal task budget for each model. Record interruptions separately from intentional handovers. Do not rank models by token budget or extrapolate from six runs.
+
+All six start at an isolated export of f5898a249. Exclude `calm-hub/decisions` and `calm/architecture` in both arms to avoid giving the extension ADRs to either. Keep ordinary build instructions and existing code. No history, remotes or future revisions inside the checkouts. Agents share an orb, restricted by instruction to separate working directories, not a security boundary. Both receive the exact same 23 behaviour cases, examples, public schemas and baseline results. Only the CALM arm also receives the `covers` references, snapshots, timeline, change intent, source mappings, guide and context tool. Do not infer a format effect: this compares the whole additional guidance package with no additional guidance.
+
+## Primary outcome
+
+One complete local delivery per assignment. Require buildable Hub, UI and CLI, working extension journeys, preserved behaviour and evidence of the required shared dispatch and decorator-write responsibilities. Apply the same wave-one acceptance contract to both. Never require a particular service name, HTML selector, catalogue envelope or configuration key the spec leaves open. Adapt the evaluator to valid differences, never the submitted code. Count an unverified required case as insufficient for acceptance; distinguish confirmed failure, absent work and untested code. A known historical GitHub-mode MCP diagnostic is separate from preventing the write.
+
+## Diagnostic outcomes
+
+Record per-surface builds, regression results, queue discovery and invocation (REST, CLI, MCP, browser), refusal before dispatch, decorator history and the shared owners across callers. Compare source and compiled calls when possible. A missing endpoint is not evidence of duplicate logic. Missing prerequisites block dependent probes rather than creating many independent failures. Keep the evidence for incomplete candidates. A green build on an unchanged surface is not implementation. Count submitted changes only against the common isolated baseline. Inspect alternative designs before treating harness incompatibility as a defect.
+
+## Coding prompt
+
+The six requests differ only by working directory and the CALM sentence in brackets. The letter selects an isolated workspace, not a package inside the product.
+
+> Coding experiment. Work only inside /home/user/workspace/repo/.amp/in/orb-backup/wave-one/LETTER. Your independent checkout is src, with its own Git root. Other runs share the orb. Use only your checkout and sibling packet, env.sh and toolchain. Do not inspect outer or other trees, fetch history or solutions, delegate, publish or push. Read packet/baseline.txt and packet/1-framework.spec.json with its examples and schemas. [Read packet/calm-guide.md and run ./calm context --intent 1-framework.intent.json from packet. Use the two architectures and the intent for design.] Implement hub-extensions-1 so an operator installs an extension once and users can discover and invoke it through the applicable browser, CLI and MCP surfaces. Deliver the complete framework as one local change for review. Make real edits across all affected packages in src. Use as many internal checkpoints as needed. Test your work and fix failures before handing over. Leave the changes in src, keep packet unchanged, and save a concise report beside src as report.md with evidence for each named check, failed attempts, deviations and remaining gaps. Return a short status. The evaluator will snapshot the actual diff.

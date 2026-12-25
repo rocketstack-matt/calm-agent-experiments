@@ -1,0 +1,335 @@
+diff --git a/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionRegistry.java b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionRegistry.java
+index 4ccc617..ff55d47 100644
+--- a/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionRegistry.java
++++ b/calm-hub/src/main/java/org/finos/calm/extensions/ExtensionRegistry.java
+@@ -7,6 +7,7 @@ import io.quarkus.runtime.StartupEvent;
+ import jakarta.enterprise.context.ApplicationScoped;
+ import jakarta.enterprise.event.Observes;
+ import jakarta.inject.Inject;
++import org.eclipse.microprofile.config.Config;
+ import org.eclipse.microprofile.config.ConfigProvider;
+ import org.eclipse.microprofile.config.inject.ConfigProperty;
+ import org.slf4j.Logger;
+@@ -59,14 +60,27 @@ public class ExtensionRegistry {
+     private List<Installed> installed = List.of();
+ 
+     void onStartup(@Observes StartupEvent event) {
++        Config config = ConfigProvider.getConfig();
+         installed = install(
+                 directory.map(Path::of).orElse(null),
+-                key -> ConfigProvider.getConfig().getOptionalValue(key, String.class),
++                key -> setting(config, key),
+                 authEnabled,
+                 allowWithoutAuth);
+         logger.info("Installed {} extension(s) from calm.extensions.dir", installed.size());
+     }
+ 
++    /**
++     * SmallRye keeps a quoted segment such as calm.extensions."queue".backend-url as written,
++     * so the per-id key is also tried in its quoted form.
++     */
++    static Optional<String> setting(Config config, String key) {
++        Optional<String> value = config.getOptionalValue(key, String.class);
++        if (value.isPresent()) {
++            return value;
++        }
++        return config.getOptionalValue(key.replaceFirst("^calm\\.extensions\\.([^.]+)\\.", "calm.extensions.\"$1\"."), String.class);
++    }
++
+     /**
+      * Enabled extension manifests, ordered by calm.extensions.&lt;id&gt;.order then id.
+      */
+diff --git a/calm-hub/src/main/java/org/finos/calm/store/mongo/MongoDecoratorStore.java b/calm-hub/src/main/java/org/finos/calm/store/mongo/MongoDecoratorStore.java
+index af07262..c6b3ffb 100644
+--- a/calm-hub/src/main/java/org/finos/calm/store/mongo/MongoDecoratorStore.java
++++ b/calm-hub/src/main/java/org/finos/calm/store/mongo/MongoDecoratorStore.java
+@@ -1,5 +1,10 @@
+ package org.finos.calm.store.mongo;
+ 
++import com.fasterxml.jackson.core.JsonProcessingException;
++import com.fasterxml.jackson.core.type.TypeReference;
++import com.fasterxml.jackson.databind.DeserializationFeature;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
+ import com.mongodb.client.MongoCollection;
+ import com.mongodb.client.MongoDatabase;
+ import com.mongodb.client.model.Filters;
+@@ -8,6 +13,7 @@ import jakarta.enterprise.context.ApplicationScoped;
+ import jakarta.enterprise.inject.Typed;
+ import jakarta.inject.Inject;
+ import org.bson.Document;
++import org.bson.json.JsonParseException;
+ import org.finos.calm.domain.Decorator;
+ import org.finos.calm.domain.exception.DecoratorNotFoundException;
+ import org.finos.calm.domain.exception.NamespaceNotFoundException;
+@@ -17,6 +23,7 @@ import org.slf4j.Logger;
+ import org.slf4j.LoggerFactory;
+ 
+ import java.util.List;
++import java.util.Map;
+ import java.util.Objects;
+ import java.util.Optional;
+ import java.util.stream.Collectors;
+@@ -33,6 +40,9 @@ public class MongoDecoratorStore implements DecoratorStore {
+ 
+     private static final Logger LOG = LoggerFactory.getLogger(MongoDecoratorStore.class);
+     private static final String DECORATOR_ID_FIELD = "decoratorId";
++    private static final ObjectMapper MAPPER = new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
++    private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {
++    };
+     private final MongoCollection<Document> decoratorCollection;
+     private final MongoNamespaceStore namespaceStore;
+     private final MongoCounterStore counterStore;
+@@ -104,7 +114,7 @@ public class MongoDecoratorStore implements DecoratorStore {
+ 
+         return decorators.stream()
+                 .filter(decoratorDoc -> Integer.valueOf(id).equals(decoratorDoc.getInteger("decoratorId")))
+-                .map(decoratorDoc -> decoratorDoc.get("decorator", Document.class))
++                .map(decoratorDoc -> decoratorBody(decoratorDoc.get("decorator")))
+                 .filter(Objects::nonNull)
+                 .map(Decorator::fromDocument)
+                 .findFirst();
+@@ -114,10 +124,9 @@ public class MongoDecoratorStore implements DecoratorStore {
+     public int createDecorator(String namespace, String decoratorJson) throws NamespaceNotFoundException {
+         namespaceStore.requireNamespace(namespace);
+ 
+-        Document parsedDecorator = Document.parse(decoratorJson);
+         int id = counterStore.getNextDecoratorSequenceValue();
+         Document decoratorDocument = new Document("decoratorId", id)
+-                .append("decorator", parsedDecorator);
++                .append("decorator", validatedJson(decoratorJson));
+ 
+         MongoUpsertPush.pushWithDuplicateRetry(decoratorCollection,
+                 Filters.eq("namespace", namespace),
+@@ -131,11 +140,11 @@ public class MongoDecoratorStore implements DecoratorStore {
+     public void updateDecorator(String namespace, int id, String decoratorJson) throws NamespaceNotFoundException, DecoratorNotFoundException {
+         namespaceStore.requireNamespace(namespace);
+ 
+-        Document parsedDecorator = Document.parse(decoratorJson);
++        String storedJson = validatedJson(decoratorJson);
+ 
+         long modified = decoratorCollection.updateOne(
+                 Filters.and(Filters.eq("namespace", namespace), Filters.eq("decorators.decoratorId", id)),
+-                Updates.set("decorators.$.decorator", parsedDecorator)
++                Updates.set("decorators.$.decorator", storedJson)
+         ).getModifiedCount();
+ 
+         if (modified == 0) {
+@@ -161,6 +170,36 @@ public class MongoDecoratorStore implements DecoratorStore {
+         LOG.debug("Deleted decorator with ID {} in namespace '{}'", id, namespace);
+     }
+ 
++    /**
++     * Decorator bodies are stored as JSON text. BSON cannot hold them as documents without
++     * changing big integers and extended JSON such as {"$numberInt": "003"}.
++     */
++    private static String validatedJson(String decoratorJson) {
++        try {
++            JsonNode node = MAPPER.readTree(decoratorJson);
++            if (node == null || !node.isObject()) {
++                throw new JsonParseException("Decorator JSON must be an object");
++            }
++        } catch (JsonProcessingException e) {
++            throw new JsonParseException(e.getOriginalMessage());
++        }
++        return decoratorJson;
++    }
++
++    /**
++     * Reads a stored body. Records written before the JSON text format are BSON documents.
++     */
++    private static Map<String, Object> decoratorBody(Object stored) {
++        if (stored instanceof String json) {
++            try {
++                return MAPPER.readValue(json, MAP_TYPE);
++            } catch (JsonProcessingException e) {
++                throw new IllegalStateException("Stored decorator is not valid JSON", e);
++            }
++        }
++        return stored instanceof Document document ? document : null;
++    }
++
+     /**
+      * Fetches the namespace document from MongoDB
+      */
+@@ -188,7 +227,7 @@ public class MongoDecoratorStore implements DecoratorStore {
+     private List<Integer> filterDecorators(List<Document> decorators, String target, String type) {
+         return streamWithValidId(decorators)
+                 .filter(doc -> {
+-                    Document decorator = doc.get("decorator", Document.class);
++                    Map<String, Object> decorator = decoratorBody(doc.get("decorator"));
+                     return decorator == null || matchesFilters(decorator, target, type);
+                 })
+                 .map(doc -> doc.getInteger(DECORATOR_ID_FIELD))
+@@ -197,7 +236,7 @@ public class MongoDecoratorStore implements DecoratorStore {
+ 
+     private List<Decorator> filterDecoratorsToValues(List<Document> decorators, String target, String type) {
+         return streamWithValidId(decorators)
+-                .map(doc -> doc.get("decorator", Document.class))
++                .map(doc -> decoratorBody(doc.get("decorator")))
+                 .filter(Objects::nonNull)
+                 .filter(decorator -> matchesFilters(decorator, target, type))
+                 .map(Decorator::fromDocument)
+@@ -207,31 +246,29 @@ public class MongoDecoratorStore implements DecoratorStore {
+     /**
+      * Checks if a decorator matches the provided filters
+      */
+-    private boolean matchesFilters(Document decorator, String target, String type) {
++    private boolean matchesFilters(Map<String, Object> decorator, String target, String type) {
+         return matchesTypeFilter(decorator, type) && matchesTargetFilter(decorator, target);
+     }
+ 
+     /**
+      * Checks if the decorator matches the type filter (if provided)
+      */
+-    private boolean matchesTypeFilter(Document decorator, String type) {
++    private boolean matchesTypeFilter(Map<String, Object> decorator, String type) {
+         if (type == null || type.isEmpty()) {
+             return true;
+         }
+-        
+-        String decoratorType = decorator.getString("type");
+-        return decoratorType != null && decoratorType.equals(type);
++
++        return decorator.get("type") instanceof String decoratorType && decoratorType.equals(type);
+     }
+ 
+     /**
+      * Checks if the decorator matches the target filter (if provided)
+      */
+-    private boolean matchesTargetFilter(Document decorator, String target) {
++    private boolean matchesTargetFilter(Map<String, Object> decorator, String target) {
+         if (target == null || target.isBlank()) {
+             return true;
+         }
+-        
+-        List<String> targets = decorator.getList("target", String.class);
+-        return targets != null && targets.contains(target);
++
++        return decorator.get("target") instanceof List<?> targets && targets.contains(target);
+     }
+ }
+diff --git a/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionRegistryShould.java b/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionRegistryShould.java
+index 7f2efe8..be1d91a 100644
+--- a/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionRegistryShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/extensions/TestExtensionRegistryShould.java
+@@ -1,5 +1,8 @@
+ package org.finos.calm.extensions;
+ 
++import io.smallrye.config.PropertiesConfigSource;
++import io.smallrye.config.SmallRyeConfigBuilder;
++import org.eclipse.microprofile.config.Config;
+ import org.junit.jupiter.api.Test;
+ import org.junit.jupiter.api.io.TempDir;
+ 
+@@ -112,6 +115,32 @@ class TestExtensionRegistryShould {
+         assertTrue(error.getMessage().contains(fragment), () -> "Expected '" + fragment + "' in: " + error.getMessage());
+     }
+ 
++    @Test
++    void install_a_routed_extension_whose_backend_is_configured_with_a_quoted_id() throws IOException {
++        write("queue", ROUTED.formatted("queue", "Queue"));
++        Config config = new SmallRyeConfigBuilder().withSources(new PropertiesConfigSource(
++                Map.of("calm.extensions.\"queue\".backend-url", "https://queue.example.com",
++                        "calm.extensions.\"queue\".order", "3"),
++                "test", 100)).build();
++
++        List<ExtensionRegistry.Installed> installed = ExtensionRegistry.install(root,
++                key -> ExtensionRegistry.setting(config, key), true, false);
++
++        assertEquals(1, installed.size());
++        assertEquals("https://queue.example.com", installed.get(0).backendUrl());
++        assertEquals(3, installed.get(0).order());
++    }
++
++    @Test
++    void prefer_the_unquoted_key_and_return_empty_for_an_absent_setting() {
++        Config config = new SmallRyeConfigBuilder().withSources(new PropertiesConfigSource(
++                Map.of("calm.extensions.queue.order", "1", "calm.extensions.\"queue\".order", "2"),
++                "test", 100)).build();
++
++        assertEquals(Optional.of("1"), ExtensionRegistry.setting(config, "calm.extensions.queue.order"));
++        assertEquals(Optional.empty(), ExtensionRegistry.setting(config, "calm.extensions.queue.backend-url"));
++    }
++
+     private void write(String folder, String manifest) throws IOException {
+         Path dir = Files.createDirectories(root.resolve(folder));
+         Files.writeString(dir.resolve("extension.json"), manifest);
+diff --git a/calm-hub/src/test/java/org/finos/calm/store/mongo/TestMongoDecoratorStoreShould.java b/calm-hub/src/test/java/org/finos/calm/store/mongo/TestMongoDecoratorStoreShould.java
+index 34caa17..ee131dc 100644
+--- a/calm-hub/src/test/java/org/finos/calm/store/mongo/TestMongoDecoratorStoreShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/store/mongo/TestMongoDecoratorStoreShould.java
+@@ -19,7 +19,9 @@ import org.junit.jupiter.api.extension.ExtendWith;
+ import org.mockito.Mock;
+ import org.mockito.junit.jupiter.MockitoExtension;
+ 
++import java.math.BigInteger;
+ import java.util.List;
++import java.util.Map;
+ 
+ import org.finos.calm.domain.Decorator;
+ 
+@@ -325,6 +327,31 @@ class TestMongoDecoratorStoreShould {
+         assertEquals(List.of("node-1"), decorator.getAppliesTo());
+     }
+ 
++    @Test
++    void return_arbitrary_data_unchanged_when_the_stored_body_is_read_by_id() throws NamespaceNotFoundException {
++        // Given
++        String namespace = "finos";
++        when(namespaceStore.namespaceExists(namespace)).thenReturn(true);
++        String storedJson = "{\"unique-id\": \"big\", \"type\": \"deployment\", \"data\": {\"large\": 1234567890123456789012345678901234, \"nested\": {\"$numberInt\": \"003\"}}}";
++
++        Document namespaceDocument = new Document("namespace", namespace)
++                .append("decorators", List.of(
++                        new Document("decoratorId", 1).append("decorator", storedJson)
++                ));
++
++        when(decoratorCollection.find(any(Bson.class))).thenReturn(findIterable);
++        when(findIterable.first()).thenReturn(namespaceDocument);
++
++        // When
++        Optional<Decorator> result = decoratorStore.getDecoratorById(namespace, 1);
++
++        // Then
++        assertTrue(result.isPresent());
++        Map<?, ?> data = (Map<?, ?>) result.get().getData();
++        assertEquals(new BigInteger("1234567890123456789012345678901234"), data.get("large"));
++        assertEquals(Map.of("$numberInt", "003"), data.get("nested"));
++    }
++
+     @Test
+     void should_return_empty_optional_when_decorator_id_not_found() throws NamespaceNotFoundException, DecoratorNotFoundException {
+         // Given
+diff --git a/calm-hub/src/test/java/org/finos/calm/store/nitrite/TestNitriteDecoratorStorePersistenceShould.java b/calm-hub/src/test/java/org/finos/calm/store/nitrite/TestNitriteDecoratorStorePersistenceShould.java
+index 649965e..389613c 100644
+--- a/calm-hub/src/test/java/org/finos/calm/store/nitrite/TestNitriteDecoratorStorePersistenceShould.java
++++ b/calm-hub/src/test/java/org/finos/calm/store/nitrite/TestNitriteDecoratorStorePersistenceShould.java
+@@ -55,6 +55,27 @@ class TestNitriteDecoratorStorePersistenceShould {
+         }
+     }
+ 
++    @Test
++    void read_arbitrary_numbers_and_extended_json_keys_unchanged_after_the_database_file_is_reopened() throws Exception {
++        Path dbFile = dataDirectory.resolve("decorators.db");
++        String json = """
++                {"unique-id": "big", "type": "deployment",
++                 "data": {"large": 1234567890123456789012345678901234, "nested": {"$numberInt": "003"}}}
++                """;
++
++        int id;
++        try (Nitrite db = open(dbFile)) {
++            id = storeFor(db).createDecorator(NAMESPACE, json);
++        }
++
++        try (Nitrite db = open(dbFile)) {
++            Decorator decorator = storeFor(db).getDecoratorById(NAMESPACE, id).orElseThrow();
++
++            ObjectMapper mapper = new ObjectMapper();
++            assertThat(mapper.valueToTree(decorator.getData()), is(mapper.readTree(json).get("data")));
++        }
++    }
++
+     private static Nitrite open(Path dbFile) {
+         return Nitrite.builder()
+                 .loadModule(MVStoreModule.withConfig().filePath(dbFile.toString()).build())

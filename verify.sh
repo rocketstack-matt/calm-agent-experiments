@@ -23,4 +23,10 @@ check 'Test 21' experiments/21-audit-without-questions/discovery "$sums && node 
 check 'Test 22' experiments/22-plain-paragraphs/note "$sums && node prepare.mjs && node score.mjs --verify && node compare.mjs"
 # Test 23's checksums also list the pull request copies that aren't published here.
 check 'Test 23' experiments/23-two-hundred-changes/hub-drift "grep -v ' ./chronicle/packets/' SHA256SUMS | sha256sum -c --quiet && node chronicle/reconcile.mjs && node chronicle/score.mjs | cmp - chronicle/report.json"
+check 'Test 24' experiments/24-extension-framework/wave-one-comparison "$sums && node ../score.mjs"
+check 'Test 25' experiments/25-repair-and-handover/extensions-repair-and-lenses "$sums && node ../score.mjs"
+check 'Test 26' experiments/26-relationship-meaning/lens-policy 'sha256sum -c policy.sha256 --quiet && node replay.mjs'
+check 'Test 27' experiments/27-matched-repairs/layers-matched-repairs 'sha256sum -c manifest.sha256 --quiet && node ../score.mjs'
+check 'Test 28' experiments/28-verification-profiles/calm-verify-prototype 'node replay.cjs'
+check 'Test 29' experiments/29-five-handovers/hub-assurance-through-snapshots "$sums && node ../score.mjs"
 exit $failed
