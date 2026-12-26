@@ -16,7 +16,7 @@ The CLI should decide when to exit. A shared library shouldn't stop its caller. 
 
 ## What it doesn't show
 
-We still needed code to observe each system. No original test harness went away. Nor can the checker tell whether somebody has passed it a good result from the wrong build if they also change the label. I wouldn't let the coding agent attest to its own work.
+We still needed code to observe each system. No original test harness went away. Nor can the checker tell whether somebody has passed it a good result from the wrong build if they also change the label. So the coding agent shouldn't be the one to vouch for its own work.
 
 ## Where to look
 

@@ -1,6 +1,6 @@
 # Test 29: can a design survive five large handovers?
 
-**In short:** Two histories reached all five handovers, with repairs and decisions from me along the way. Both protected another person's edit during Undo. Both missed a closely related problem when someone published a release.
+**In short:** Two histories reached all five handovers, with repairs by the agents and decisions from me along the way. Both protected another person's edit during Undo. Both missed a closely related problem when someone published a release.
 
 ## What we did
 
@@ -21,7 +21,7 @@ We started again at [Hub before extensions](https://github.com/finos/architectur
 | Sonnet 5.6 | 289 | 90 | 404/445 | 444/445 |
 | GPT-6.1 Sol | 215 | 68 | 405/445 | 431/445 |
 
-Forty mismatches on each first attempt came from the same two fields. Sonnet logged a denied creation as an update. Sol's browser run stopped before Undo: two observations failed and 12 weren't reached. The same browser suite then passed 115/115 twice on each unchanged repair. I've kept the interrupted result. Sol also carried forward a pattern ID type difference and two incorrect reports of changed destinations.
+Forty mismatches on each first attempt came from the same two fields. Sonnet logged a denied creation as an update. Sol's browser run stopped before Undo: two observations failed and 12 weren't reached. The same browser suite then passed 115/115 twice on each unchanged repair. We've kept the interrupted result. Sol also carried forward a pattern ID type difference and two incorrect reports of changed destinations.
 
 ### What happens between checking and writing?
 
@@ -55,9 +55,9 @@ From the extracted root, run `python3 -B snapshots/archive.py verify` with Pytho
 
 ## What I've left out
 
-The Git folder holds a selection. The release includes the patches, earlier packets, browser evidence, test instruments and reports. It excludes installed dependencies, databases and running services. I removed a private thread reference and paraphrased three decisions, including the workspace handover in the agent packets. The [checksum comparison](public-changes.tsv) lists each affected file, including files in the nested archive.
+The Git folder holds a selection. The release includes the patches, earlier packets, browser evidence, test instruments and reports. It excludes installed dependencies, databases and running services. We removed a private thread reference and paraphrased three decisions, including the workspace handover in the agent packets. The [checksum comparison](public-changes.tsv) lists each affected file, including files in the nested archive.
 
-I kept the original inputs and verifier privately. The public replay checks the workspace paraphrase and the recorded digest of the original separately. It can't prove the wording is equivalent. The build receipts, observations and scores are unchanged.
+We kept the original inputs and verifier privately. The public replay checks the workspace paraphrase and the recorded digest of the original separately. It can't prove the wording is equivalent. The build receipts, observations and scores are unchanged.
 
 ---
 

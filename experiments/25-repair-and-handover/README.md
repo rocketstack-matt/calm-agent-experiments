@@ -14,11 +14,11 @@ We gave each [test 24](../24-extension-framework/README.md) submission one repai
 | Sonnet | 2/2 | Both passed 59/59 and got the direction right in the extra check |
 | Sol | 2/2 | Both passed 59/59 and reversed who served whom in the extra check |
 
-All six repaired submissions built and passed the selected repository tests. Two still lacked the browser journey. I needed to run the extension to decide what I could hand over. [Test 26](../26-relationship-meaning/README.md) looks more closely at the same four working providers.
+All six repaired submissions built and passed the selected repository tests. Two still lacked the browser journey. We had to run the extension to decide what to hand over. [Test 26](../26-relationship-meaning/README.md) looks more closely at the same four working providers.
 
 ## What it doesn't show
 
-We had one history per model and guide. I wouldn't count a follow-up on an incomplete framework as an independent attempt at lenses. The original handover checks also missed a limit on the size of a number one store would accept.
+We had one history per model and guide. We don't count a follow-up on an incomplete framework as an independent attempt at lenses. The original handover checks also missed a limit on the size of a number one store would accept.
 
 ## Where to look
 

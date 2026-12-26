@@ -1,6 +1,6 @@
 # Test 27: does the guide matter when the tests are the same?
 
-**In short:** With each guide, 4/4 repairs and 4/4 follow-ups passed. The more interesting failure was in the check I'd planned to keep using.
+**In short:** With each guide, 4/4 repairs and 4/4 follow-ups passed. The more interesting failure was in the check we'd planned to keep using.
 
 ## What we did
 
@@ -30,7 +30,7 @@ This was a small service with one obvious rule. The Markdown had the same IDs an
 | [Successor results](layers-matched-repairs/S-results.json) | The same 28 cases plus 11 new ones |
 | [Diagnostics](layers-matched-repairs/diagnostics.json) | Differences outside the score |
 
-The [study notes](layers-matched-repairs/README.md) describe `python3 verify.py`, which also checks the paired inputs. I replaced one private link in those notes with a link to test 25 and updated that file's checksum. The recorded answers and frozen inputs are unchanged.
+The [study notes](layers-matched-repairs/README.md) describe `python3 verify.py`, which also checks the paired inputs. We replaced one private link in those notes with a link to test 25 and updated that file's checksum. The recorded answers and frozen inputs are unchanged.
 
 ---
 

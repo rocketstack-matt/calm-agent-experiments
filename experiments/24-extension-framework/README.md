@@ -1,6 +1,6 @@
 # Test 24: does adding CALM to a detailed specification help?
 
-**In short:** The main journey worked in 2/3 submissions with the specification alone and 2/3 with CALM. I couldn't sign off any of the six. We found faults in five and still had gaps in what we'd checked on the sixth.
+**In short:** The main journey worked in 2/3 submissions with the specification alone and 2/3 with CALM. We couldn't sign off any of the six. We found faults in five and still had gaps in what we'd checked on the sixth.
 
 ## What we did
 
@@ -16,7 +16,7 @@ All six agents got the same 23 behaviour cases. One of each pair also got the ar
 | Sonnet | E: passed the checks we completed | C: both stores refused a 34-digit integer |
 | Sol | A: MongoDB refused the integer and changed a nested object | F: MongoDB refused the integer but kept the object |
 
-Both Sonnet and both Sol submissions completed the main journey. If I'd stopped at the browser, I'd have missed what happened to the data.
+Both Sonnet and both Sol submissions completed the main journey. If we'd stopped at the browser, we'd have missed what happened to the data.
 
 ## What it doesn't show
 
