@@ -15,7 +15,7 @@ There were 24 new migrations. Half were done in one go and half were split into 
 | Both diagrams work | 8/12 | 4/6 | 4/6 |
 | **Met the design and survived the fix** | **7/12** | **4/6** | **4/6** |
 | Passed the full check | 6/12 | 4/6 | 4/6 |
-| Kept the original type rules too | 3/12 | 2/6 | 2/6 |
+| Met the library's type rules too | 3/12 | 2/6 | 2/6 |
 
 The model made far more difference than the format. Here is the second row again, split by model:
 
@@ -27,7 +27,7 @@ The model made far more difference than the format. Here is the second row again
 
 Two migrations account for the whole gap between the paragraphs and the other two. Two Sonnet agents had identical paragraphs, and one of them (W12) missed the four workflows that build Hub's image when only the drawing library changes. One Sol migration (W10) installed and built, then failed one of the editor's own tests.
 
-Three of Haiku's eight submissions changed nothing at all. They're still in the count. All seven of the Sonnet migrations that passed the full check had loosened the type rules.
+Three of Haiku's eight submissions changed nothing at all. They're still in the count. All seven of the Sonnet migrations that passed the full check had put the code they moved on looser type rules than the rest of the shared library.
 
 ## What it doesn't show
 

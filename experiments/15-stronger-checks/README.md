@@ -14,11 +14,11 @@ We ran the [Canvas migration](../13-canvas-migration/README.md) a third time, wi
 | Met the design and survived the fix | 8/12 | 8/12 | 0/6 |
 | Full check, as first scored | 3/12 | 8/12 | 0/6 |
 | **Full check, corrected** | **6/12** | **8/12** | **0/6** |
-| Corrected, and keeping the original type rules | 3/12 | 4/12 | 0/6 |
+| Corrected, and meeting the library's type rules | 3/12 | 4/12 | 0/6 |
 
 **We got a test wrong.** One of our probes deleted a shared file to see whether the build would stop. It ran inside the main checkout, where Maven could find the outer project and report success for a file that had gone. That marked five submissions down for something they had done correctly, all in the group without checks. We kept both scores.
 
-The last row is an extra question we asked afterwards. Nine submissions had made the shared library compile by giving it weaker TypeScript rules than it had before.
+The last row is an extra question we asked afterwards. Nine submissions had got the code they moved to compile by giving it TypeScript settings of its own, looser than the rest of the shared library's.
 
 The stronger check did catch both of the incomplete handovers among the six it watched. Both were handed over anyway, because the check was only advice. That led to [test 16](../16-blocking-a-bad-handover/README.md).
 
