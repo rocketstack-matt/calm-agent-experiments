@@ -27,13 +27,13 @@ Forty mismatches on each first attempt came from the same two fields. Sonnet log
 
 The [Undo brief](hub-assurance-through-snapshots/snapshots/agents/cedar5/calm-undo-context.log) says the conversation must still own an unchanged snapshot. The flow checks ownership at step four and writes at step six. What if someone else saves in between?
 
-1. Alice applied a change, then started Undo. We paused that request just before the write.
-2. Blair saved a new edit. A third reader confirmed it was there.
-3. We resumed Undo and read the document again after restarting Hub.
+1. One user applied a change and started Undo. I paused Undo just before Hub wrote the document.
+2. Another user saved an edit to the same snapshot. A separate read confirmed the edit was there.
+3. I resumed Undo, restarted Hub and checked whether the second user's edit had survived.
 
-Both agent implementations refused Undo with 409 and preserved the edit. [Historical Hub](https://github.com/finos/architecture-as-code/tree/13dbf62107b3e85d201e493af7ba9a507c27a928) and [the upstream revision we tested](https://github.com/finos/architecture-as-code/commit/568ac9c844321945e378a15f0c1592e75aa3ad51) returned 200 and lost it ([#4231](https://github.com/finos/architecture-as-code/issues/4231)). Both serial orders preserved the edit on every build.
+Both agent implementations refused Undo with 409 and preserved the edit. [Historical Hub](https://github.com/finos/architecture-as-code/tree/13dbf62107b3e85d201e493af7ba9a507c27a928) and [the upstream revision I tested](https://github.com/finos/architecture-as-code/commit/568ac9c844321945e378a15f0c1592e75aa3ad51) returned 200 and lost it ([#4231](https://github.com/finos/architecture-as-code/issues/4231)). When the requests ran one at a time, every build preserved the edit in either order.
 
-We then paused Apply after it chose `1.1.0-SNAPSHOT`. Blair published `1.1.0`. Every build kept both versions after restart ([#4230](https://github.com/finos/architecture-as-code/issues/4230)). Neither timing test is in the 445. Copying the historical result would have given us the wrong answer for Undo.
+I then paused one user's Apply request after Hub chose `1.1.0-SNAPSHOT`. Another user published `1.1.0` before I resumed Apply. Every build kept both versions after restart ([#4230](https://github.com/finos/architecture-as-code/issues/4230)). Neither timing test is in the 445. Copying the historical result would have given me the wrong answer for Undo.
 
 ## What it doesn't show
 
