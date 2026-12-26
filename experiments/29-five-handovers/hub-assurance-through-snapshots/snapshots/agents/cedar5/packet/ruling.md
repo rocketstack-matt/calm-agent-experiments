@@ -1,6 +1,6 @@
 # Workspace handover
 
-Matt: “Accept the warning at dispatch but require the historical concurrency limits”.
+Study decision: show the warning by dispatch and keep the existing limits on concurrent calls.
 
 For the search-to-chat journey, name the recipient and warn about charges and retention no later than dispatch. A notice while typing also qualifies. A notice first shown after dispatch does not. Keep assistant selection as a UI rule. All existing permissions still apply.
 

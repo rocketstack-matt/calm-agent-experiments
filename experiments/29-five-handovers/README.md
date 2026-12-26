@@ -49,13 +49,15 @@ There was no comparison group in this replay. I can't say CALM caused either res
 | [Undo](hub-assurance-through-snapshots/snapshots/upstream/undo-order.json) and [publication](hub-assurance-through-snapshots/snapshots/upstream/publication.json) | The upstream events in order, including both serial controls |
 | [Original notes](hub-assurance-through-snapshots/READ-SNAPSHOTS-FIRST.md) | How to follow a result through the full archive |
 
-`./verify.sh` at the repository root recreates the focused brief, checks the two timings, rescores the snapshot observations and counts the paths. To follow the whole handover, download the [five-wave archive](https://github.com/rocketstack-matt/calm-agent-experiments/releases/download/hub-extensions-1/hub-assurance-through-snapshots.zip). Its SHA-256 is `2597f8d454f97f2eb0ec670729e3a1ac515a32c4aadeed9097dcd1c72133c991`.
+`./verify.sh` at the repository root recreates the focused brief, checks the two timings, rescores the snapshot observations and counts the paths. To follow the whole handover, download the [five-wave archive](https://github.com/rocketstack-matt/calm-agent-experiments/releases/download/hub-extensions-1/hub-assurance-through-snapshots.zip). Its SHA-256 is `86fef835b2fb0348dc2b68fc11e4aed42e0e8966dd7039bed0434a9f49a6298d`.
 
 From the extracted root, run `python3 -B snapshots/archive.py verify` with Python 3.13, GNU sha256sum and Node 26. This checks the archive, replays the badge handover and recalculates the final results. It doesn't run the agents or their patches. A successful replay means the records agree, including the recorded failures.
 
 ## What I've left out
 
-The Git folder holds a selection. The release includes the patches, earlier packets, browser evidence, test instruments and reports. It excludes installed dependencies, databases and running services. I removed a private thread reference and paraphrased two decisions outside the agent packets. The [checksum comparison](public-changes.tsv) lists the affected files, including the copy inside the earlier archive. I regenerated the public file lists, leaving the original build receipts and observations alone. Older checks that require the original private decision digests need the private copy.
+The Git folder holds a selection. The release includes the patches, earlier packets, browser evidence, test instruments and reports. It excludes installed dependencies, databases and running services. I removed a private thread reference and paraphrased three decisions, including the workspace handover in the agent packets. The [checksum comparison](public-changes.tsv) lists each affected file, including files in the nested archive.
+
+I kept the original inputs and verifier privately. The public replay checks the workspace paraphrase and the recorded digest of the original separately. It can't prove the wording is equivalent. The build receipts, observations and scores are unchanged.
 
 ---
 

@@ -23,6 +23,10 @@ Both fresh repair agents had 20 minutes. They received the three public failures
 
 `snapshot-inherited.json` keeps incomplete older browser journeys visible. Compare `inspection2-with`, `inspection2-without`, `settled`, `boundary.json`, `continuation/review.json`, `trace`, `snapshot-destination.json` and `snapshots/adjusted/review/scores/<label>/comparison.json` for narrower decisions. `snapshots/holds.md` identifies Sol's inherited metadata differences. The raw path observer recognises historical method names; `inspect` is not proof of missing behaviour. `cedar5/restored-cli` records the rerun of two probes after restoring missing dependencies. `birch5-repair/domain-ephemeral.txt` and `domain-fixed.log` compare the port-sensitive domain test.
 
+## Public copy
+
+The six copies of `ruling.md` paraphrase a decision without attribution. The archived assignment records keep the original digest. The public replay checks the paraphrase against its own digest and checks the recorded digest separately. It cannot prove that the two texts mean the same thing. The original inputs and verifier remain in private storage. No observed results or scores changed.
+
 ## Verify offline
 
 From the extracted archive root, run `python3 -B snapshots/archive.py verify` with Python 3.13, Node 26 and GNU sha256sum. The verifier checks the manifest and build bindings, replays the prior disclosure verifier, and recomputes observations and the summary from saved records. It does not rerun agents, launch Hub, certify all historical test suites or recreate dependency trees. `snapshots.sha256` detects changes to this copy. It is not an independent signature.
